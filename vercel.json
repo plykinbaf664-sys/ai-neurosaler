@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "app/api/queues/broadcasts/route.ts": {
+      "experimentalTriggers": [{ "type": "queue/v2beta", "topic": "telegram-broadcasts", "maxConcurrency": 1 }]
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/gift-followups",

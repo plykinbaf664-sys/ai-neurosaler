@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Broadcast, BroadcastRecipient, BroadcastStorage } from "@/lib/broadcast-types";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildAdminAnalytics, type AnalyticsPeriod } from "@/lib/admin-analytics";
@@ -194,6 +195,7 @@ type LibraryProgressRow = {
 };
 
 type UserEventName =
+  | "broadcast_created" | "broadcast_sent"
   | "ai_map_started" | "ai_map_completed" | "ai_map_result_shown" | "ai_map_material_clicked"
   | "audit_cta_clicked" | "welcome_video_sent" | "generated_visual_sent" | "ai_map_followup_sent"
   | "audit_requested"
@@ -275,6 +277,9 @@ type LocalDatabase = {
   userEvents: UserEventRow[];
   userLibraryProfiles: UserLibraryProfileRow[];
   visualAssets?: VisualAsset[];
+  broadcasts?: Broadcast[];
+  broadcastRecipients?: (BroadcastRecipient & { broadcast_id: string })[];
+  broadcastBlockedUsers?: string[];
 };
 
 type LocalStoreRuntime = {
@@ -343,6 +348,20 @@ function ensureLibraryCollections(database: LocalDatabase) {
   database.libraryProgress ??= [];
   database.userEvents ??= [];
   database.userLibraryProfiles ??= [];
+  // Upgrade file-mode broadcast records written before migration 018's model.
+  for (const job of database.broadcasts ?? []) {
+    const previous = String(job.status);
+    const draft = ["input", "preparing", "preview", "editing"].includes(previous);
+    job.draft_status ??= draft ? previous as NonNullable<Broadcast["draft_status"]> : null;
+    if (draft || previous === "queued") job.status = "pending";
+    else if (previous === "sending") job.status = "processing";
+    job.created_at ??= job.updated_at;
+    job.cursor ??= job.sent + job.failed;
+    job.started_at ??= ["sending", "completed"].includes(previous) ? job.updated_at : null;
+    job.finished_at ??= ["completed", "cancelled"].includes(previous) ? job.updated_at : null;
+    job.last_error ??= null;
+    job.notified_at ??= null;
+  }
   return database;
 }
 
@@ -461,6 +480,129 @@ async function mutateDatabase<T>(mutator: (database: LocalDatabase) => T) {
 export async function getActiveExpertProfile() {
   return readDatabase((database) => database.expertProfiles.find((profile) => profile.is_active) ?? null);
 }
+
+const BROADCAST_EXCLUDED_STATUSES = new Set(["blocked", "inactive", "deleted", "deactivated"]);
+function broadcastEvent(database: LocalDatabase, job: Broadcast, eventName: "broadcast_created" | "broadcast_sent") {
+  const admin = database.leads.find(lead => lead.telegram_user_id === job.admin_id);
+  if (admin) database.userEvents.push({ id: randomUUID(), user_id: admin.id, event_name: eventName,
+    material_id: null, category: null, metadata: { broadcast_id: job.id, sent: job.sent, failed: job.failed, total: job.total }, created_at: new Date().toISOString() });
+}
+
+// Same transactional operations as migration 017; local storage is single-process only.
+export const broadcastStorage: BroadcastStorage = {
+  async markBroadcastNotified(id) {
+    await mutateDatabase(db => {
+      const job = db.broadcasts?.find(j => j.id === id && j.status === "completed");
+      if (job) job.notified_at ??= new Date().toISOString();
+    });
+  },
+  async getBroadcastById(id) {
+    return readDatabase(db => structuredClone(db.broadcasts?.find(j => j.id === id) ?? null));
+  },
+  async failBroadcast(id, reason) {
+    return mutateDatabase(db => {
+      const job = db.broadcasts?.find(j => j.id === id && !j.draft_status && ["pending", "processing"].includes(j.status) && (!j.lock_until || j.lock_until <= new Date().toISOString()));
+      if (!job) return null;
+      Object.assign(job, { status: "failed", last_error: reason.slice(0, 200), finished_at: new Date().toISOString(), lock_until: null, lock_token: null });
+      return structuredClone(job);
+    });
+  },
+  async resumeBroadcast(id) {
+    return mutateDatabase(db => {
+      const job = db.broadcasts?.find(j => j.id === id && j.status === "failed");
+      if (!job) return null;
+      Object.assign(job, { status: "pending", finished_at: null, last_error: null, revision: job.revision + 1, next_attempt_at: new Date().toISOString() });
+      return structuredClone(job);
+    });
+  },
+  async getAdminBroadcast(adminId) {
+    return readDatabase(db => structuredClone((db.broadcasts ?? []).filter(j => j.admin_id === adminId).at(-1) ?? null));
+  },
+  async createBroadcast(adminId, chatId) {
+    return mutateDatabase(db => {
+      const jobs = db.broadcasts ??= [];
+      const current = jobs.filter(j => j.admin_id === adminId).at(-1);
+      if (current && !["completed", "cancelled"].includes(current.status)) return structuredClone(current);
+      const now = new Date().toISOString();
+      const job: Broadcast = { id: randomUUID(), admin_id: adminId, chat_id: chatId, revision: 0, status: "pending", draft_status: "input",
+        cursor: 0, created_at: now, started_at: null, finished_at: null, last_error: null, notified_at: null,
+        text: "", photo_file_id: null, updated_at: now, sent: 0, failed: 0, total: 0,
+        lock_token: null, lock_until: null, next_attempt_at: now };
+      jobs.push(job);
+      return structuredClone(job);
+    });
+  },
+  async patchBroadcast(id, revision, patch) {
+    return mutateDatabase(db => {
+      const job = db.broadcasts?.find(j => j.id === id && j.revision === revision && (j.draft_status || (j.status === "failed" && patch.status === "cancelled")));
+      if (!job || !["input", "preparing", "preview", "editing", "cancelled"].includes(patch.status)) return null;
+      const { status, ...content } = patch;
+      Object.assign(job, content, { draft_status: status === "cancelled" ? null : status, status: status === "cancelled" ? "cancelled" : "pending",
+        finished_at: status === "cancelled" ? new Date().toISOString() : null, revision: job.revision + 1, updated_at: new Date().toISOString() });
+      return structuredClone(job);
+    });
+  },
+  async enqueueBroadcast(id, revision, excludedIds) {
+    return mutateDatabase(db => {
+      const job = db.broadcasts?.find(j => j.id === id && j.revision === revision && j.draft_status === "preview");
+      if (!job || !job.text) return null;
+      const recipients = db.broadcastRecipients ??= [];
+      const seen = new Set<number>();
+      for (const lead of db.leads) {
+        if (lead.telegram_user_id === job.admin_id || excludedIds.includes(lead.telegram_user_id) || BROADCAST_EXCLUDED_STATUSES.has(lead.status.toLowerCase()) ||
+          db.broadcastBlockedUsers?.includes(lead.id) || lead.telegram_chat_id <= 0 || seen.has(lead.telegram_chat_id)) continue;
+        seen.add(lead.telegram_chat_id);
+        recipients.push({ broadcast_id: id, user_id: lead.id, chat_id: lead.telegram_chat_id, status: "pending", photo_sent: false });
+      }
+      Object.assign(job, { status: "pending", draft_status: null, revision: job.revision + 1, total: seen.size, updated_at: new Date().toISOString() });
+      broadcastEvent(db, job, "broadcast_created");
+      return structuredClone(job);
+    });
+  },
+  async claimBroadcastBatch(token, nowIso, jobId) {
+    return mutateDatabase(db => {
+      const jobs = db.broadcasts ??= [];
+      const expiredIds = jobs.filter(j => ["completed", "cancelled"].includes(j.status) && Date.parse(j.updated_at) < Date.parse(nowIso) - 30 * 86_400_000).map(j => j.id);
+      db.broadcasts = jobs.filter(j => !expiredIds.includes(j.id));
+      db.broadcastRecipients = (db.broadcastRecipients ?? []).filter(r => !expiredIds.includes(r.broadcast_id));
+      // One global worker, including a Telegram-imposed cooldown.
+      if (db.broadcasts.some(j => !j.draft_status && ["pending", "processing"].includes(j.status) && ((j.lock_until ?? "") > nowIso || j.next_attempt_at > nowIso))) return null;
+      const job = db.broadcasts.find(j => !j.draft_status && ["pending", "processing"].includes(j.status) && (!jobId || j.id === jobId));
+      if (!job) return null;
+      const rows = db.broadcastRecipients.filter(r => r.broadcast_id === job.id);
+      for (const r of rows) {
+        const lead = db.leads.find(l => l.id === r.user_id);
+        if (r.status === "processing" || (r.status === "pending" && (!lead || BROADCAST_EXCLUDED_STATUSES.has(lead.status.toLowerCase()) || db.broadcastBlockedUsers?.includes(r.user_id)))) r.status = "failed";
+      }
+      const batch = rows.filter(r => r.status === "pending").slice(0, 50);
+      Object.assign(job, { status: "processing", started_at: job.started_at ?? nowIso, lock_token: token, lock_until: new Date(Date.parse(nowIso) + 120_000).toISOString() });
+      return structuredClone({ job, recipients: batch });
+    });
+  },
+  async settleBroadcastBatch(id, token, receipts, release, retryAt) {
+    return mutateDatabase(db => {
+      const job = db.broadcasts?.find(j => j.id === id && j.lock_token === token && j.status === "processing");
+      if (!job || !job.lock_until || job.lock_until <= new Date().toISOString()) return null;
+      const rows = (db.broadcastRecipients ?? []).filter(r => r.broadcast_id === id);
+      for (const receipt of receipts) {
+        const row = rows.find(r => r.user_id === receipt.user_id && (r.status === "processing" || (r.status === "pending" && receipt.status === "processing")));
+        if (!row) continue;
+        Object.assign(row, { status: receipt.status, photo_sent: receipt.photo_sent ?? row.photo_sent });
+        if (receipt.blocked) { const blocked = db.broadcastBlockedUsers ??= []; if (!blocked.includes(row.user_id)) blocked.push(row.user_id); }
+      }
+      job.sent = rows.filter(r => r.status === "sent").length;
+      job.failed = rows.filter(r => r.status === "failed").length;
+      job.cursor = job.sent + job.failed;
+      if (release) {
+        // Remaining rows were never attempted by this worker.
+        for (const r of rows) if (r.status === "processing") r.status = "pending";
+        Object.assign(job, { lock_token: null, lock_until: null, next_attempt_at: retryAt, revision: job.revision + 1, updated_at: new Date().toISOString() });
+        if (!rows.some(r => r.status === "pending")) { job.status = "completed"; job.finished_at = new Date().toISOString(); broadcastEvent(db, job, "broadcast_sent"); }
+      }
+      return structuredClone(job);
+    });
+  },
+};
 
 export async function getActiveExpertOffers(expertProfileId: string) {
   return readDatabase((database) =>

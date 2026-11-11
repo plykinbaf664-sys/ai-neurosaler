@@ -387,3 +387,14 @@ local tested implementation
 
 This is current operational context, not a permanent flow.
 Before execution, inspect current migration/deployment state because some steps may already be complete.
+
+## Flow 12 — Admin broadcast
+
+Private admin callback/text → `lib/telegram-admin.ts` → `lib/telegram-broadcast.ts`
+→ existing visuals / Telegram preview → revision-bound confirmation → storage queue (migration 017)
+→ Vercel Queues private `/api/queues/broadcasts` consumer → globally leased batches
+→ per-recipient receipts + cursor → revision-keyed push continuation → admin totals.
+
+This flow never changes lead stages, library progress, rewards or AI-map state. No broadcast cron is required.
+Migration 018 separates draft phase from delivery status and adds timestamps/cursor. See `docs/BROADCASTS.md` for rollout,
+failure semantics, recipient exclusions and verification.

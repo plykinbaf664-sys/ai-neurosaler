@@ -47,6 +47,7 @@ export type TelegramPrivateTextMessage = {
   lastName: string | null;
   text: string;
   telegramMessageId: number;
+  isPlainText?: boolean;
   callbackQueryId?: string;
   videoNoteFileId?: string;
   photoFileId?: string;
@@ -65,6 +66,7 @@ type TelegramSendMessageResponse = {
     text?: string;
   };
   description?: string;
+  parameters?: { retry_after?: number };
 };
 
 type TelegramGetFileResponse = {
@@ -277,6 +279,7 @@ export function parseTelegramPrivateTextMessage(update: TelegramUpdate): Telegra
     lastName: sender.last_name ?? null,
     text,
     telegramMessageId: message.message_id,
+    isPlainText: typeof message.text === "string",
     document: message.document
       ? {
           fileId: message.document.file_id,
@@ -291,7 +294,7 @@ export function parseTelegramPrivateTextMessage(update: TelegramUpdate): Telegra
 }
 
 export class TelegramApiError extends Error {
-  constructor(public status: number, message: string) { super(message); this.name = "TelegramApiError"; }
+  constructor(public status: number, message: string, public retryAfter?: number) { super(message); this.name = "TelegramApiError"; }
 }
 
 export async function sendVideoNote(chatId: number, fileId: string) {
@@ -304,17 +307,19 @@ export async function sendVideoNote(chatId: number, fileId: string) {
   return data.result.message_id;
 }
 
-export async function sendPhoto(chatId: number, photo: string | Uint8Array) {
+export async function sendPhoto(chatId: number, photo: string | Uint8Array, caption?: string, replyMarkup?: TelegramReplyMarkup) {
   const body = new FormData();
   body.set("chat_id", String(chatId));
+  if (caption) { body.set("caption", convertMarkdownToTelegramHtml(caption)); body.set("parse_mode", "HTML"); }
+  if (replyMarkup) body.set("reply_markup", JSON.stringify(replyMarkup));
   if (typeof photo === "string") body.set("photo", photo);
   else body.set("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), "visual.png");
   const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendPhoto`, {
     method: "POST", body, signal: AbortSignal.timeout(8_000),
   });
-  const data = await response.json() as { ok: boolean; result?: { photo?: { file_id: string }[] }; description?: string };
+  const data = await response.json() as { ok: boolean; result?: { photo?: { file_id: string }[] }; description?: string; parameters?: { retry_after?: number } };
   const fileId = data.result?.photo?.at(-1)?.file_id;
-  if (!response.ok || !data.ok || !fileId) throw new TelegramApiError(response.status, data.description || "sendPhoto failed");
+  if (!response.ok || !data.ok || !fileId) throw new TelegramApiError(response.status, data.description || "sendPhoto failed", data.parameters?.retry_after);
   return fileId;
 }
 
@@ -407,7 +412,7 @@ export async function editTextMessage(chatId: number, messageId: number, text: s
   }
 }
 
-export async function sendTextMessage(chatId: number, text: string, replyMarkup?: TelegramReplyMarkup) {
+export async function sendTextMessage(chatId: number, text: string, replyMarkup?: TelegramReplyMarkup, timeoutMs?: number) {
   const formattedText = convertMarkdownToTelegramHtml(text);
 
   const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
@@ -421,12 +426,13 @@ export async function sendTextMessage(chatId: number, text: string, replyMarkup?
       parse_mode: "HTML",
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     }),
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
 
   const data = (await response.json()) as TelegramSendMessageResponse;
 
   if (!response.ok || !data.ok || !data.result) {
-    throw new TelegramApiError(response.status, data.description || "Telegram sendMessage failed.");
+    throw new TelegramApiError(response.status, data.description || "Telegram sendMessage failed.", data.parameters?.retry_after);
   }
 
   return {

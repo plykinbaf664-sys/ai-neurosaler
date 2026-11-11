@@ -150,6 +150,14 @@ Code existence is not proof that production cron is configured.
 
 ## Telegram admin verification
 
+Broadcast-specific checks: `node --test tests/telegram-broadcast.test.mjs` covers private admin access,
+previews, editing/regeneration/cancellation, stale/repeated callbacks, image failure, >500 recipients,
+delivery errors, retry_after/photo cursor, worker expiry and untouched-batch recovery, counters/events
+and native SDK push callbacks, publish/continuation failure, durable redelivery, delayed 429,
+restart recovery and notification retry. `node scripts/verify-broadcast-migration.mjs` uses optional PGlite (or
+`PGLITE_MODULE`) to exercise the actual Supabase adapter against isolated PostgreSQL, migration 017
+plus 018 upgrade/repeatability, RLS/RPC permissions and the same queue contracts. See `docs/BROADCASTS.md` for rollout.
+
 For affected features verify:
 
 - admin authorization/access remains intact;

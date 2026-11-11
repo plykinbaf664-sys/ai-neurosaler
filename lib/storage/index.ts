@@ -18,6 +18,17 @@ function getStorageAdapter(): StorageAdapter {
   throw new Error(`Unsupported STORAGE_DRIVER: ${driver}. Use local or supabase.`);
 }
 
+export const getAdminBroadcast: StorageAdapter["getAdminBroadcast"] = (...args) => getStorageAdapter().getAdminBroadcast(...args);
+export const getBroadcastById: StorageAdapter["getBroadcastById"] = (...args) => getStorageAdapter().getBroadcastById(...args);
+export const failBroadcast: StorageAdapter["failBroadcast"] = (...args) => getStorageAdapter().failBroadcast(...args);
+export const resumeBroadcast: StorageAdapter["resumeBroadcast"] = (...args) => getStorageAdapter().resumeBroadcast(...args);
+export const markBroadcastNotified: StorageAdapter["markBroadcastNotified"] = (...args) => getStorageAdapter().markBroadcastNotified(...args);
+export const createBroadcast: StorageAdapter["createBroadcast"] = (...args) => getStorageAdapter().createBroadcast(...args);
+export const patchBroadcast: StorageAdapter["patchBroadcast"] = (...args) => getStorageAdapter().patchBroadcast(...args);
+export const enqueueBroadcast: StorageAdapter["enqueueBroadcast"] = (...args) => getStorageAdapter().enqueueBroadcast(...args);
+export const claimBroadcastBatch: StorageAdapter["claimBroadcastBatch"] = (...args) => getStorageAdapter().claimBroadcastBatch(...args);
+export const settleBroadcastBatch: StorageAdapter["settleBroadcastBatch"] = (...args) => getStorageAdapter().settleBroadcastBatch(...args);
+
 export function getActiveExpertProfile() {
   return getStorageAdapter().getActiveExpertProfile();
 }

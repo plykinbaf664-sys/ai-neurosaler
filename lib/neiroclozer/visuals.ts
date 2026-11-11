@@ -6,7 +6,7 @@ import { trackUserEvent } from "@/lib/tracking/events";
 
 type VisualScreen = {
   screenKey: string;
-  type: "onboarding" | "category" | "result" | "material" | "followup";
+  type: "onboarding" | "category" | "result" | "material" | "followup" | "broadcast";
   title: string;
   description: string;
   category?: string;
@@ -44,6 +44,12 @@ async function generateImage(prompt: string) {
   const encoded = data.data?.[0]?.b64_json;
   if (!encoded || encoded.length > 14_000_000) throw new Error("Invalid image response");
   return new Uint8Array(Buffer.from(encoded, "base64"));
+}
+
+export async function generateBroadcastVisual(text: string) {
+  if (process.env.IMAGE_GENERATION_ENABLED !== "true") throw new Error("Image generation disabled");
+  return generateImage(buildVisualPrompt({ screenKey: "broadcast", type: "broadcast",
+    title: text.split("\n")[0].slice(0, 150), description: text }));
 }
 
 export async function sendGeneratedVisual(chatId: number, userId: string, screen: VisualScreen) {

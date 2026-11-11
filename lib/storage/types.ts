@@ -1,3 +1,5 @@
+import type { BroadcastStorage } from "@/lib/broadcast-types";
+
 export type LeadRow = {
   id: string;
   expert_profile_id: string | null;
@@ -214,6 +216,7 @@ export type LibraryProgressRow = {
 };
 
 export type UserEventName =
+  | "broadcast_created" | "broadcast_sent"
   | "ai_map_started"
   | "ai_map_completed"
   | "ai_map_result_shown"
@@ -306,7 +309,7 @@ export type UserEventInsertInput = {
   metadata?: Record<string, unknown>;
 };
 
-export interface StorageAdapter {
+export interface StorageAdapter extends BroadcastStorage {
   saveAiMap(userId: string, expectedVersion: string | null, state: AiMapState, dueAt: string | null): Promise<boolean>;
   stopAiMapFollowups(userId: string): Promise<void>;
   getDueAiMapProfiles(nowIso: string, limit?: number): Promise<UserLibraryProfileRow[]>;

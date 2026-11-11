@@ -1,5 +1,6 @@
 import {
   getAdminAnalytics,
+  getAdminBroadcast,
   getAdminLeads,
   getAdminOverview,
   getLeadDialogue,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/storage";
 import { sendDocument, sendTextMessage, type TelegramPrivateTextMessage } from "@/lib/telegram";
 import type { AnalyticsPeriod } from "@/lib/admin-analytics";
+import { broadcastRetryMarkup, broadcastSummary, handleBroadcastAdmin } from "@/lib/telegram-broadcast";
 
 const ADMIN_PREFIX = "admin:";
 
@@ -21,6 +23,7 @@ function getAdminUserId() {
 function menuMarkup() {
   return {
     inline_keyboard: [
+      [{ text: "📣 Рассылка", callback_data: "admin:bc:start" }],
       [
         { text: "📊 Воронка", callback_data: "admin:flow:7" },
         { text: "👆 Клики", callback_data: "admin:clicks:7" },
@@ -52,11 +55,16 @@ function csvCell(value: unknown) {
 
 async function showMenu(chatId: number) {
   const stats = await getAdminOverview();
+  const broadcast = await getAdminBroadcast(chatId);
+  const broadcastStatus = broadcast && ["completed", "failed"].includes(broadcast.status) ? `\n\n${broadcastSummary(broadcast)}` :
+    broadcast && !broadcast.draft_status && ["pending", "processing"].includes(broadcast.status) ? `\n\nРассылка выполняется: ${broadcast.cursor}/${broadcast.total} обработано.` : "";
   await sendTextMessage(
     chatId,
     `**NeuroSeller · админка**\n👥 ${stats.totalLeads} человек · +${stats.leadsWeek} за 7 дней\n🎯 ${stats.qualified} квалифицировано · ${stats.converted} передано`,
     menuMarkup(),
   );
+  if (broadcastStatus) await sendTextMessage(chatId, broadcastStatus.trim(), broadcast && broadcast.status !== "completed" ?
+    { inline_keyboard: broadcastRetryMarkup(broadcast).inline_keyboard.slice(0, broadcast.status === "failed" ? 2 : 1) } : undefined);
 }
 
 function periodMarkup(section: "flow" | "clicks", selected: AnalyticsPeriod) {
@@ -243,6 +251,7 @@ async function showSettings(chatId: number) {
 }
 
 export async function handleTelegramAdminMessage(message: TelegramPrivateTextMessage) {
+  if (await handleBroadcastAdmin(message)) return true;
   const isAdminAction = message.text === "/admin" || message.text.startsWith(ADMIN_PREFIX);
 
   if (!isAdminAction) {

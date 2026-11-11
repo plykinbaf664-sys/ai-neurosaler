@@ -1,4 +1,5 @@
 import "server-only";
+import type { Broadcast, BroadcastBatch } from "@/lib/broadcast-types";
 import { ADMIN_ANALYTICS_EVENT_NAMES, createAdminAnalyticsAccumulator, type AnalyticsEvent, type AnalyticsLead, type AnalyticsPeriod } from "@/lib/admin-analytics";
 
 import {
@@ -310,6 +311,36 @@ async function getSupabaseAdminLeads(): Promise<AdminLeadRow[]> {
 }
 
 export const supabaseStorageAdapter: StorageAdapter = {
+  async markBroadcastNotified(id) {
+    await supabaseRequest("rpc/mark_broadcast_notified", {}, { method: "POST", body: { p_id: id } });
+  },
+  async getBroadcastById(id) {
+    return selectOne<Broadcast>("broadcast_jobs", { select: "*", id: `eq.${id}` });
+  },
+  async failBroadcast(id, reason) {
+    return (await supabaseRequest<Broadcast | null>("rpc/fail_broadcast", {}, { method: "POST", body: { p_id: id, p_reason: reason } })).data;
+  },
+  async resumeBroadcast(id) {
+    return (await supabaseRequest<Broadcast | null>("rpc/resume_broadcast", {}, { method: "POST", body: { p_id: id } })).data;
+  },
+  async getAdminBroadcast(adminId) {
+    return selectOne<Broadcast>("broadcast_jobs", { select: "*", admin_id: `eq.${adminId}`, order: "created_at.desc,id.desc" });
+  },
+  async createBroadcast(adminId, chatId) {
+    return (await supabaseRequest<Broadcast>("rpc/create_broadcast", {}, { method: "POST", body: { p_admin_id: adminId, p_chat_id: chatId } })).data;
+  },
+  async patchBroadcast(id, revision, patch) {
+    return (await supabaseRequest<Broadcast | null>("rpc/patch_broadcast", {}, { method: "POST", body: { p_id: id, p_revision: revision, p_patch: patch } })).data;
+  },
+  async enqueueBroadcast(id, revision, excludedIds) {
+    return (await supabaseRequest<Broadcast | null>("rpc/enqueue_broadcast", {}, { method: "POST", body: { p_id: id, p_revision: revision, p_excluded_ids: excludedIds } })).data;
+  },
+  async claimBroadcastBatch(token, nowIso, jobId) {
+    return (await supabaseRequest<BroadcastBatch | null>("rpc/claim_broadcast_batch", {}, { method: "POST", body: { p_token: token, p_now: nowIso, p_job_id: jobId ?? null } })).data;
+  },
+  async settleBroadcastBatch(id, token, receipts, release, retryAt) {
+    return (await supabaseRequest<Broadcast | null>("rpc/settle_broadcast_batch", {}, { method: "POST", body: { p_id: id, p_token: token, p_receipts: receipts, p_release: release, p_retry_at: retryAt } })).data;
+  },
   async saveAiMap(userId, expectedVersion, state, dueAt) {
     return (await supabaseRequest<boolean>("rpc/save_ai_map", {}, { method: "POST", body: {
       p_user_id: userId, p_expected_version: expectedVersion, p_state: state, p_due_at: dueAt,

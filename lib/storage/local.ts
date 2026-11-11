@@ -22,6 +22,7 @@ function sanitizeMaterial(input: LeadMaterialInsertInput): LeadMaterialInsertInp
 }
 
 export const localStorageAdapter: StorageAdapter = {
+  ...localStore.broadcastStorage,
   saveAiMap: localStore.saveAiMap,
   stopAiMapFollowups: localStore.stopAiMapFollowups,
   getDueAiMapProfiles: localStore.getDueAiMapProfiles,

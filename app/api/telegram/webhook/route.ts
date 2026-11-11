@@ -905,11 +905,11 @@ export async function POST(request: Request) {
       });
     }
 
-    if (await captureAdminMedia(incomingMessage)) return Response.json({ ok: true, adminMedia: true });
-    if (incomingMessage.videoNoteFileId || incomingMessage.photoFileId) return Response.json({ ok: true, ignored: true });
     if (await handleTelegramAdminMessage(incomingMessage)) {
       return Response.json({ ok: true, admin: true });
     }
+    if (await captureAdminMedia(incomingMessage)) return Response.json({ ok: true, adminMedia: true });
+    if (incomingMessage.videoNoteFileId || incomingMessage.photoFileId) return Response.json({ ok: true, ignored: true });
 
     const expertProfile = await getActiveExpertProfile();
 
