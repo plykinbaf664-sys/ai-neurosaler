@@ -1,11 +1,11 @@
 import { connection } from "next/server";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { isLibraryEnabled } from "@/lib/library/config";
 import { getMaterialBySlug } from "@/lib/library/materials";
 import { getCategoryProgress } from "@/lib/library/progress";
 import { getNextRecommendedMaterial } from "@/lib/library/recommendations";
-import { createLibraryToken, verifyLibraryToken } from "@/lib/security/library-token";
+import { verifyLibraryToken } from "@/lib/security/library-token";
 
 export default async function MaterialPage({
   params,
@@ -29,20 +29,16 @@ export default async function MaterialPage({
       payload.category === material.category &&
       payload.slug === material.slug,
   );
+  // Direct/old library URLs must open the current article, not the foundation placeholder.
+  // Keep the signed completion receipt here; never forward the identity token to the article.
+  const articleUrl = URL.canParse(material.url) ? new URL(material.url) : null;
+  const hasArticle = articleUrl?.protocol === "https:" && !articleUrl.username && !articleUrl.password;
+  if (hasArticle && !(hasIdentity && query.completed === "1")) redirect(articleUrl.href);
   const progress = payload && hasIdentity ? await getCategoryProgress(payload.userId, category) : null;
   const currentStatus = progress?.statuses.get(material.id) ?? "not_started";
   const nextMaterial =
     payload && hasIdentity && currentStatus === "completed"
       ? await getNextRecommendedMaterial(payload.userId, category)
-      : null;
-  const nextToken =
-    payload && nextMaterial
-      ? createLibraryToken({
-          userId: payload.userId,
-          materialId: nextMaterial.id,
-          category: nextMaterial.category,
-          slug: nextMaterial.slug,
-        })
       : null;
 
   return (
@@ -52,13 +48,11 @@ export default async function MaterialPage({
         <h1 className="mt-3 text-4xl font-semibold">{material.title}</h1>
         <p className="mt-5 text-lg leading-8 text-slate-300">{material.short_description}</p>
 
-        <section className="mt-8 rounded-2xl border border-violet-400/20 bg-violet-400/[0.06] p-6">
-          <h2 className="text-lg font-medium">Материал готовится</h2>
-          <p className="mt-2 leading-7 text-slate-400">
-            Это foundation-страница библиотеки. Полный материал будет добавлен отдельно, без хранения больших
-            статей в Telegram или Supabase.
-          </p>
-        </section>
+        {hasArticle ? (
+          <a className="mt-8 inline-flex rounded-xl bg-violet-500 px-5 py-3 font-medium hover:bg-violet-400" href={articleUrl.href}>
+            Открыть полный материал
+          </a>
+        ) : null}
 
         {progress ? (
           <section className="mt-8">
@@ -76,10 +70,10 @@ export default async function MaterialPage({
                   Отметить завершённым
                 </button>
               </form>
-            ) : nextMaterial && nextToken ? (
+            ) : nextMaterial ? (
               <a
                 className="mt-5 inline-flex rounded-xl bg-violet-500 px-5 py-3 font-medium hover:bg-violet-400"
-                href={`/api/library/next?token=${encodeURIComponent(nextToken)}`}
+                href={nextMaterial.url}
               >
                 Следующий материал: {nextMaterial.title}
               </a>

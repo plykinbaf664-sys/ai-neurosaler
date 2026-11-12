@@ -2,6 +2,7 @@
 import "../tests/register-typescript.mjs";
 import { getCalendarLink, getPublicBaseUrl } from "../lib/public-links.ts";
 import seed from "../data/local-db.seed.json" with { type: "json" };
+import { inspectPublicLink } from "./public-link-content.mjs";
 
 async function rows(resource, query) {
   const response = await fetch(`${process.env.SUPABASE_URL.replace(/\/$/, "")}/rest/v1/${resource}?${new URLSearchParams(query)}`, {
@@ -14,7 +15,7 @@ async function rows(resource, query) {
 const live = process.argv.includes("--live");
 const materials = live ? await rows("library_materials", { select: "title,url", is_active: "eq.true", order: "category,position" }) : seed.libraryMaterials.filter(material => material.is_active);
 const profiles = live ? await rows("expert_profile", { select: "gift_url", is_active: "eq.true", limit: "1" }) : seed.expertProfiles.filter(profile => profile.is_active);
-const links = [...materials.map(material => ({ name: material.title, url: material.url })),
+const links = [...materials.map(material => ({ name: material.title, url: material.url, material: true })),
   { name: "calendar", url: getCalendarLink() }, ...profiles.map(profile => ({ name: "gift", url: process.env.NEIRO_GIFT_URL?.trim() || profile.gift_url }))];
 const baseArgument = process.argv.indexOf("--base-url");
 if (baseArgument !== -1 && !process.argv[baseArgument + 1]) throw new Error("--base-url requires an application URL");
@@ -32,8 +33,7 @@ if (live) {
   const share = new URL(buildPredictionBallShareUrl("Идея на миллион", bot.result.username));
   links.push({ name: "ball deep link", url: share.searchParams.get("url") }, { name: "ball share", url: share.href });
 }
-const report = [];
-for (const link of links) {
+async function checkLink(link) {
   try {
     const url = new URL(link.url, baseUrl || undefined);
     if (!["http:", "https:"].includes(url.protocol)) throw new Error("Invalid URL protocol");
@@ -41,11 +41,13 @@ for (const link of links) {
     if (url.searchParams.has("token") || url.pathname.startsWith("/api/gift/")) throw new Error("Tracked URLs require isolated tests");
     const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(15000) });
     const body = await response.text();
-    const title = body.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim();
-    const pageError = /ERR_NGROK_\d+/.test(body) || /^(?:404(?:\s|$)|Page not found|Страница не найдена)/i.test(title || "");
-    report.push({ ...link, status: response.status, ok: response.status === (link.expectedStatus ?? 200) && !pageError,
-      destination: response.url, ...(title ? { title } : {}) });
-  } catch (error) { report.push({ ...link, status: "unverified", ok: false, error: error.name }); }
+    return { ...link, status: response.status, destination: response.url, ...inspectPublicLink(link, response, body) };
+  } catch (error) { return { ...link, status: "unverified", ok: false, error: error.cause?.code || error.name }; }
+}
+// Bound concurrency so unavailable hosts cannot exhaust DNS workers and time out unrelated links.
+const report = [];
+for (let index = 0; index < links.length; index += 3) {
+  report.push(...await Promise.all(links.slice(index, index + 3).map(checkLink)));
 }
 console.log(JSON.stringify({ source: live ? "supabase" : "seed", checkedAt: new Date().toISOString(), links: report }, null, 2));
 if (report.some(link => !link.ok)) process.exitCode = 1;

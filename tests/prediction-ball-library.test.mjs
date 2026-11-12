@@ -16,7 +16,6 @@ process.env.TELEGRAM_BOT_TOKEN = "test-token";
 const storage = await import("../lib/storage/index.ts");
 const { handleLibraryTelegramAction } = await import("../lib/library/telegram.ts");
 const { getCategoryProgress } = await import("../lib/library/progress.ts");
-const { GET: openMaterial } = await import("../app/api/library/open/route.ts");
 const { BALL_RESULTS, BALL_COOLDOWN_TEXT, isPredictionBallAction } = await import("../lib/prediction-ball.ts");
 const { editTextMessage } = await import("../lib/telegram.ts");
 const expertProfile = await storage.getActiveExpertProfile();
@@ -80,9 +79,7 @@ for (const [category, topic, title, url, description] of [
     assert.ok(buttons().some(b => b.callback_data === `lib:mat:${material.id}`));
     await action(`lib:mat:${material.id}`);
     assert.ok(lastMessage().text.includes(description));
-    const response = await openMaterial(new Request(buttons().find(b => b.url).url));
-    assert.equal(response.status, 303);
-    assert.equal(response.headers.get("location"), url);
+    assert.equal(buttons().find(b => b.text === "Открыть материал").url, url);
     await action(`lib:done:${material.id}`);
     await action(`lib:done:${material.id}`);
     const progress = await getCategoryProgress(lead.id, category);

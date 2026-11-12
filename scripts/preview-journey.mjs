@@ -13,7 +13,7 @@ const lead = await storage.createLead({ expertProfileId: expert.id, telegramUser
 const materials = await storage.getActiveLibraryMaterials("life");
 await storage.upsertLibraryProgress(lead.id, materials[0].id, "completed");
 await storage.upsertUserLibraryProfile(lead.id, { active_days: 7, journey_goal: "Освободить голову и принять важное решение", recommended_material_ids: materials.map(material => material.id) });
-const data = { ...await getJourneyDashboard(lead.id, "https://neiro.test"), firstName: "Александра", remindersAvailable: true };
+const data = { ...await getJourneyDashboard(lead.id), firstName: "Александра", remindersAvailable: true };
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
@@ -29,7 +29,7 @@ try {
   await page.getByRole("heading", { name: data.goal }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await page.getByRole("button", { name: /Открыть материал/ }).first().click();
-  assert.ok((await page.evaluate(() => window.openedMaterial)).includes("/api/library/open?token="));
+  assert.equal(new URL(await page.evaluate(() => window.openedMaterial)).origin, "https://telegra.ph");
   await mkdir(".agent/artifacts", { recursive: true });
   await page.screenshot({ path: ".agent/artifacts/journey-track.png", fullPage: true });
   await page.getByRole("button", { name: "Мои награды", exact: false }).click();

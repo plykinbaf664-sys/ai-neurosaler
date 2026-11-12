@@ -33,7 +33,6 @@ import {
 } from "@/lib/library/user-profile";
 import { sendTextMessage, sendTextMessages, type TelegramPrivateTextMessage } from "@/lib/telegram";
 import { trackUserEvent } from "@/lib/tracking/events";
-import { createLibraryToken } from "@/lib/security/library-token";
 import { BALL_OPEN_ACTION, handlePredictionBall, isPredictionBallAction } from "@/lib/prediction-ball";
 import { getMiniAppUrl } from "@/lib/public-links";
 import { AI_MAP_ACTION, AI_MAP_ONBOARDING, isAiMapEnabled } from "@/lib/neiroclozer/ai-map";
@@ -229,7 +228,6 @@ async function showMaterial(
   lead: LeadRow,
   expertProfileId: string,
   material: LibraryMaterialRow,
-  publicBaseUrl: string,
 ) {
   if (["vozmozhno-vam-ne-nuzhny-novye-lidy", "chto-komanda-poobeshchala-i-zabyla", "300-otzyvov-za-5-minut"].includes(material.slug)) {
     await sendGeneratedVisual(message.telegramChatId, lead.id, { screenKey: `material:${material.slug}`, type: "material",
@@ -253,14 +251,6 @@ async function showMaterial(
   await refreshLibraryUserProfile(lead.id);
   if (progress.statuses.get(material.id) !== "opened") await cancelLibraryFollowup(lead.id);
 
-  const trackedUrl = new URL("/api/library/open", publicBaseUrl);
-  trackedUrl.searchParams.set("token", createLibraryToken({
-    userId: lead.id,
-    materialId: material.id,
-    category: material.category,
-    slug: material.slug,
-  }, 30 * 24 * 60 * 60));
-
   await sendAndStore(
     message.telegramChatId,
     lead,
@@ -268,7 +258,7 @@ async function showMaterial(
     `${formatMaterialCard(material, { detailed: true, completed: progress.statuses.get(material.id) === "completed" })}\n\nОткрой материал, затем вернись сюда и отметь его прочитанным.\n\nИзучено ${progress.completed} из ${progress.total}`,
     {
       inline_keyboard: [
-        [{ text: "Открыть материал", url: trackedUrl.toString() }],
+        [{ text: "Открыть материал", url: material.url }],
         [{ text: "✅ Я прочитал", callback_data: `${COMPLETE_PREFIX}${material.id}` }],
         [{ text: "💬 Помоги применить", callback_data: `lib:help:${material.id}` }, { text: "✨ Применил", callback_data: `lib:applied:${material.id}` }],
         [{ text: "Не подходит · другой шаг", callback_data: `lib:skip:${material.id}` }],
@@ -421,7 +411,7 @@ export async function handleLibraryTelegramAction(input: {
     const category = message.text.slice(CONTINUE_PREFIX.length);
     if (!getLibraryCategory(category)) return { handled: true, startMarketing: false, lead };
     const material = await getNextRecommendedMaterial(lead.id, category);
-    if (material) await showMaterial(message, lead, expertProfile.id, material, input.publicBaseUrl);
+    if (material) await showMaterial(message, lead, expertProfile.id, material);
     else {
       await sendAndStore(
         message.telegramChatId,
@@ -488,7 +478,7 @@ export async function handleLibraryTelegramAction(input: {
           category: nextMaterial.category,
           metadata: { from_material_id: currentMaterial.id },
         });
-        await showMaterial(message, lead, expertProfile.id, nextMaterial, input.publicBaseUrl);
+        await showMaterial(message, lead, expertProfile.id, nextMaterial);
       } else {
         await sendAndStore(
           message.telegramChatId,
@@ -508,7 +498,7 @@ export async function handleLibraryTelegramAction(input: {
 
   if (message.text.startsWith(MATERIAL_PREFIX)) {
     const material = await getMaterialById(message.text.slice(MATERIAL_PREFIX.length));
-    if (material?.is_active) await showMaterial(message, lead, expertProfile.id, material, input.publicBaseUrl);
+    if (material?.is_active) await showMaterial(message, lead, expertProfile.id, material);
     return { handled: true, startMarketing: false, lead };
   }
 

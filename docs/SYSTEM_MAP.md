@@ -152,6 +152,12 @@ user opens library
 ### Content location
 
 Telegraph URLs are stored in `library_materials`.
+Material buttons in Telegram, Mini App track data and completion receipts use these URLs directly,
+without an application-domain tracking hop. Existing signed `/api/library/open` and `/next` links
+remain supported for old messages. Direct `/library/{category}/{slug}` addresses open the current
+article; a signed completion receipt stays on the app and links directly to the article/next material.
+New direct article clicks do not emit `material_link_clicked`; Telegram card presentation still
+records opened state, and completion remains an explicit action in the bot.
 
 Material cards use `lib/library/presentation.ts` and optional compact `guidance` from the same table.
 `lib/library/dialogue.ts` assembles bounded history, catalogue guidance, CRM audit context and saved route.

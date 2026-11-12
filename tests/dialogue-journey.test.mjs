@@ -155,7 +155,7 @@ test("activity counts distinct days, completion awards are durable and concurren
   await storage.upsertUserLibraryProfile(lead.id, { last_active_date: "2000-01-01", active_days: 2 });
   await storage.recordUserActivity(lead.id);
   await markMaterialCompleted(lead.id, decision);
-  const dashboard = await getJourneyDashboard(lead.id, "https://neiro.test");
+  const dashboard = await getJourneyDashboard(lead.id);
   assert.ok(dashboard.rewards.find(reward => reward.key === "first_step").unlocked);
   assert.ok(dashboard.rewards.find(reward => reward.key === "active_3").unlocked);
   assert.equal(dashboard.total, allMaterials.length);
@@ -163,7 +163,7 @@ test("activity counts distinct days, completion awards are durable and concurren
   await Promise.all(Array.from({ length: 5 }, () => storage.grantUserReward(lead.id, "first_step", {})));
   for (let index = 0; index < 205; index++) await storage.insertUserEvent({ userId: lead.id, eventName: "library_opened" });
   assert.equal((await storage.getUserRewards(lead.id)).filter(event => event.category === "first_step").length, 1);
-  assert.ok((await getJourneyDashboard(lead.id, "https://neiro.test")).rewards.find(reward => reward.key === "first_step").unlocked);
+  assert.ok((await getJourneyDashboard(lead.id)).rewards.find(reward => reward.key === "first_step").unlocked);
 });
 
 test("Mini App authentication rejects forged, expired, future and duplicate data; API only returns the signed user's progress", async () => {
@@ -281,7 +281,7 @@ test("route changes without a new goal persist; feedback changes recommendations
   assert.ok(prompts.at(-1).includes('"guidance"'));
   assert.ok(prompts.at(-1).includes(decision.title));
   await post(`lib:applied:${decision.id}`, 831, true);
-  let dashboard = await getJourneyDashboard(lead.id, "https://neiro.test");
+  let dashboard = await getJourneyDashboard(lead.id);
   assert.equal(dashboard.completed, 0);
   assert.equal(dashboard.track[0].feedback, "applied");
   assert.equal(dashboard.rewards.find(r => r.key === "first_step").unlocked, false);
@@ -289,7 +289,7 @@ test("route changes without a new goal persist; feedback changes recommendations
   const profile = await storage.getUserLibraryProfile(lead.id);
   assert.equal(profile.material_feedback[decision.id], "not_relevant");
   assert.deepEqual(profile.recommended_material_ids, [second.id]);
-  dashboard = await getJourneyDashboard(lead.id, "https://neiro.test");
+  dashboard = await getJourneyDashboard(lead.id);
   assert.equal(dashboard.nextMaterialId, second.id);
   assert.equal((await getNextMaterialAfter(lead.id, decision)).id, second.id);
   chosenIds = [decision.id]; routeAction = "replace";
@@ -309,7 +309,7 @@ test("empty and exhausted routes do not invent a next step; completed cards are 
   const lead = await storage.getLeadByTelegramUserId(832);
   await storage.upsertUserLibraryProfile(lead.id, { journey_goal: "Сделать выбор", recommended_material_ids: [decision.id], last_category: "life" });
   await markMaterialCompleted(lead.id, decision);
-  let dashboard = await getJourneyDashboard(lead.id, "https://neiro.test");
+  let dashboard = await getJourneyDashboard(lead.id);
   assert.equal(dashboard.routeFinished, true);
   assert.equal(dashboard.nextMaterialId, null);
   assert.equal(await getNextMaterialAfter(lead.id, decision), null);
@@ -319,7 +319,7 @@ test("empty and exhausted routes do not invent a next step; completed cards are 
   assert.ok(lastMessage().reply_markup.inline_keyboard.flat().some(b => b.text.startsWith("↩ Практика")));
   goal = "Задача, для которой в каталоге ничего нет"; routeAction = "replace"; revisitMaterialIds = [];
   await post("Теперь у меня другая задача", 832);
-  dashboard = await getJourneyDashboard(lead.id, "https://neiro.test");
+  dashboard = await getJourneyDashboard(lead.id);
   assert.equal(dashboard.track.length, 0);
   assert.equal(dashboard.nextMaterialId, null);
   process.env.LIBRARY_FOLLOWUPS_ENABLED = "true";
@@ -391,31 +391,34 @@ test("production main menu generates a permanent Mini App button despite stale n
   }
 });
 
-test("all active materials open from Telegram, Mini App and next links without leaking tokens or completing materials", async () => {
+test("every Telegram and Mini App material link goes directly to its Telegraph article; legacy links still work", async () => {
   const { GET: open } = await import("../app/api/library/open/route.ts");
   const { GET: next } = await import("../app/api/library/next/route.ts");
   const { createLibraryToken } = await import("../lib/security/library-token.ts");
   await post("/start", 837);
   const lead = await storage.getLeadByTelegramUserId(837);
   await storage.upsertUserLibraryProfile(lead.id, { recommended_material_ids: allMaterials.map(material => material.id) });
-  const dashboard = await getJourneyDashboard(lead.id, "https://neiro.test");
+  const dashboard = await getJourneyDashboard(lead.id);
   assert.equal(dashboard.track.length, allMaterials.length);
   for (const material of allMaterials) {
     await post(`lib:mat:${material.id}`, 837, true);
-    const telegramUrl = lastMessage().reply_markup.inline_keyboard.flat().find(button => button.url).url;
+    const telegramUrl = lastMessage().reply_markup.inline_keyboard.flat().find(button => button.text === "Открыть материал").url;
     const journeyUrl = dashboard.track.find(item => item.id === material.id).url;
     for (const url of [telegramUrl, journeyUrl]) {
-      assert.equal(new URL(url).origin, "https://neiro.test");
-      const response = await open(new Request(url));
-      assert.equal(response.status, 303);
-      assert.equal(response.headers.get("location"), material.url);
-      assert.equal(new URL(response.headers.get("location")).searchParams.has("token"), false);
+      assert.equal(new URL(url).origin, "https://telegra.ph");
+      assert.equal(url, material.url);
+      assert.equal(new URL(url).searchParams.has("token"), false);
     }
-    const nextUrl = new URL(telegramUrl);
+    const token = createLibraryToken({ userId: lead.id, materialId: material.id, category: material.category, slug: material.slug });
+    const legacyUrl = `https://neiro.test/api/library/open?token=${encodeURIComponent(token)}`;
+    const opened = await open(new Request(legacyUrl));
+    assert.equal(opened.status, 303);
+    assert.equal(opened.headers.get("location"), material.url);
+    const nextUrl = new URL(legacyUrl);
     nextUrl.pathname = "/api/library/next";
     const response = await next(new Request(nextUrl));
     assert.equal(response.status, 303);
-    assert.equal(response.headers.get("location"), telegramUrl);
+    assert.equal(response.headers.get("location"), legacyUrl);
   }
   assert.ok((await storage.getLibraryProgress(lead.id, allMaterials.map(material => material.id))).every(item => item.status === "opened"));
   assert.equal((await storage.getRecentUserEvents(lead.id, 200)).some(event => event.event_name === "material_completed"), false);

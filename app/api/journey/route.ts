@@ -3,7 +3,6 @@ import { verifyTelegramWebAppData } from "@/lib/security/telegram-webapp";
 import { getJourneyDashboard } from "@/lib/library/journey";
 import { isLibraryEnabled } from "@/lib/library/config";
 import { isLibraryFollowupsEnabled, scheduleNextStepFollowup } from "@/lib/library/followups";
-import { getPublicBaseUrl } from "@/lib/public-links";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store" };
@@ -26,7 +25,7 @@ export async function POST(request: Request) {
       if (input.enabled) await scheduleNextStepFollowup(lead.id);
     }
     await recordUserActivity(lead.id);
-    const dashboard = await getJourneyDashboard(lead.id, getPublicBaseUrl(request));
+    const dashboard = await getJourneyDashboard(lead.id);
     return Response.json({ ...dashboard, firstName: user.firstName, remindersAvailable: isLibraryFollowupsEnabled() }, { headers });
   } catch (error) {
     console.error("Journey API failed:", error instanceof Error ? error.name : "unknown");
