@@ -38,6 +38,7 @@ let failRefund = false;
 let sendApprovalError = false;
 let ledgerAvailable = true;
 let tributeQuote = 64_900;
+let tributeStatus = "approved";
 
 async function ledger(params) {
   const entries = Object.entries(params);
@@ -75,7 +76,7 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.origin === "https://tribute.tg") {
     assert.equal(init.headers["Api-Key"], tributeKey);
     if (path === "/api/v1/products/456") {
-      return Response.json({ id: 456, type: "digital", status: "approved", amount: tributeQuote, currency: "rub",
+      return Response.json({ id: 456, type: "digital", status: tributeStatus, amount: tributeQuote, currency: "rub",
         link: "https://t.me/tribute_bot/app?startapp=opaque_456" });
     }
     assert.equal(init.method, "POST");
@@ -362,6 +363,29 @@ try {
   await callback("threads:open", tributeBuyer);
   assert.doesNotMatch(last("sendMessage").text, /Tribute/u); // Configured price differs from the approved product.
   tributeQuote = 64_900;
+
+  const newProductBuyer = 91010;
+  await db.query("insert into leads(telegram_user_id,telegram_chat_id) values ($1,$1)", [newProductBuyer]);
+  const starsPrice = process.env.THREADS_AGENT_PRICE_STARS;
+  process.env.THREADS_AGENT_PRICE_STARS = "";
+  for (const status of ["pending", "rejected", "unknown"]) {
+    tributeStatus = status;
+    await callback("threads:open", newProductBuyer);
+    assert.equal(buttons().some(button => button.callback_data === "threads:buy"), false, status);
+  }
+  tributeStatus = "new";
+  await callback("threads:open", newProductBuyer);
+  const buyNewProduct = buttons().find(button => button.callback_data === "threads:buy");
+  assert.ok(buyNewProduct);
+  await callback(buyNewProduct.callback_data, newProductBuyer);
+  const acceptNewProduct = buttons().find(button => button.callback_data?.startsWith("threads:agree:"));
+  await callback(acceptNewProduct.callback_data, newProductBuyer);
+  const chooseNewProduct = buttons().find(button => button.callback_data?.startsWith("threads:tribute:"));
+  await callback(chooseNewProduct.callback_data, newProductBuyer);
+  assert.equal(buttons().find(button => button.url)?.url, process.env.THREADS_AGENT_TRIBUTE_MINI_APP_URL);
+  tributeStatus = "approved";
+  process.env.THREADS_AGENT_PRICE_STARS = starsPrice;
+
   await callback("threads:buy", tributeBuyer);
   const accepted = buttons().find(button => button.callback_data?.startsWith("threads:agree:"));
   assert.equal(buttons().some(button => button.url?.includes("t.me/tribute_bot/")), false);

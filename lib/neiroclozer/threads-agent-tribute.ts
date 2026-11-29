@@ -49,7 +49,8 @@ export async function verifyTributeProduct(checkout: NonNullable<ReturnType<type
     const product = await response.json() as {
       id?: number; type?: string; status?: string; amount?: number; currency?: string; link?: string;
     };
-    return product.id === checkout.productId && product.type === "digital" && product.status === "approved" &&
+    return product.id === checkout.productId && product.type === "digital" &&
+      (product.status === "approved" || product.status === "new") &&
       product.amount === checkout.amount && product.currency?.toUpperCase() === "RUB" &&
       new URL(product.link ?? "").href === checkout.url;
   } catch {
