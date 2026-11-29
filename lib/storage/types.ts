@@ -216,6 +216,10 @@ export type LibraryProgressRow = {
 };
 
 export type UserEventName =
+  | "threads_agent_opened"
+  | "threads_agent_checkout_started"
+  | "threads_agent_purchased"
+  | "threads_agent_delivered"
   | "broadcast_created" | "broadcast_sent"
   | "ai_map_started"
   | "ai_map_completed"

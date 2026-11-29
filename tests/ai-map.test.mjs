@@ -78,14 +78,15 @@ async function complete(keys = ["services", "sales", "team", "sales", "sales"]) 
   return { user, lead, state: structuredClone((await storage.getUserLibraryProfile(lead.id)).ai_map) };
 }
 
-test("new start has one primary AI-map CTA and both direct categories, with video before onboarding", async () => {
+test("new start has the AI-map CTA, both direct categories and Threads Agent, with video before onboarding", async () => {
   process.env.WELCOME_VIDEO_ENABLED = "true"; process.env.WELCOME_VIDEO_NOTE_FILE_ID = "welcome-circle";
   await post("/start", ++nextUser);
   assert.equal(calls[0].method, "sendVideoNote");
   assert.equal(calls[0].video_note, "welcome-circle");
   assert.match(messages().at(-1).text, /7 минут/);
   assert.match(messages().at(-1).text, /AI-карт/);
-  assert.deepEqual(buttons().map(b => b.text), ["🔥 Получить AI-карту бизнеса", "🧠 AI для жизни", "🚀 AI для бизнеса"]);
+  assert.match(messages().at(-1).text, /Также я собрал готовые AI-решения для работы и повседневной жизни, которые ты можешь попробовать самостоятельно\.\n\n🔥 Новинка: Threads-агент\. Узнай, как собрать собственного AI-агента, который будет искать потенциальных клиентов в Threads по горячим запросам$/u);
+  assert.deepEqual(buttons().map(b => b.text), ["🔥 Получить AI-карту бизнеса", "🧠 AI для жизни", "🚀 AI для бизнеса", "🤖 Threads-агент"]);
   const lead = await storage.getLeadByTelegramUserId(nextUser);
   assert.ok((await storage.getRecentUserEvents(lead.id)).some(e => e.event_name === "welcome_video_sent"));
 });
@@ -97,6 +98,36 @@ test("missing video and Telegram video errors both leave onboarding available", 
   process.env.WELCOME_VIDEO_NOTE_FILE_ID = "bad-circle"; failVideo = true;
   await post("/start", ++nextUser);
   assert.ok(buttons().some(b => b.callback_data === "ai:map"));
+});
+
+test("opening and leaving the Threads preview preserves the pending AI-map question", async () => {
+  const user = ++nextUser;
+  await post("/start", user);
+  await post("ai:map", user, true);
+  const before = await storage.getLeadByTelegramUserId(user);
+  const map = (await storage.getUserLibraryProfile(before.id)).ai_map;
+  await post("threads:open", user, true);
+  assert.match(messages().at(-1).text, /Threads-агент/);
+  assert.deepEqual(buttons().map(button => button.text), ["Назад"]);
+  await post("threads:back", user, true);
+  const after = await storage.getLeadByTelegramUserId(user);
+  assert.equal(after.current_stage, before.current_stage);
+  assert.deepEqual((await storage.getUserLibraryProfile(before.id)).ai_map, map);
+  assert.equal(buttons().at(-1).callback_data, "threads:open");
+});
+
+test("Threads uses the cached True Space cover and places the product controls last", async () => {
+  const user = ++nextUser;
+  await post("/start", user);
+  process.env.IMAGE_GENERATION_ENABLED = "true";
+  await post("threads:open", user, true);
+  await post("threads:open", user, true);
+  const imageRequests = calls.filter(call => call.method === "generateImage");
+  assert.equal(imageRequests.length, 1);
+  assert.match(imageRequests[0].prompt, /True Space field manual cover/u);
+  assert.match(imageRequests[0].prompt, /charcoal ink and a single rust red accent/u);
+  assert.equal(calls.filter(call => call.method === "sendPhoto").length, 2);
+  assert.equal(calls.at(-1).method, "sendMessage");
 });
 
 test("admin media is captured before expert/lead routing; nonadmin media cannot expose IDs", async () => {

@@ -1,5 +1,6 @@
 type TelegramUser = {
   id: number;
+  is_bot?: boolean;
   username?: string;
   first_name?: string;
   last_name?: string;
@@ -19,7 +20,12 @@ type TelegramMessage = {
   document?: TelegramDocument;
   video_note?: { file_id: string };
   photo?: { file_id: string }[];
+  successful_payment?: TelegramReceipt;
+  refunded_payment?: TelegramReceipt;
 };
+
+type TelegramPaymentDetails = { currency: string; total_amount: number; invoice_payload: string };
+type TelegramReceipt = TelegramPaymentDetails & { telegram_payment_charge_id: string };
 
 type TelegramDocument = {
   file_id: string;
@@ -29,7 +35,7 @@ type TelegramDocument = {
   file_size?: number;
 };
 
-type TelegramUpdate = {
+export type TelegramUpdate = {
   message?: TelegramMessage;
   callback_query?: {
     id: string;
@@ -37,6 +43,7 @@ type TelegramUpdate = {
     message?: TelegramMessage;
     data?: string;
   };
+  pre_checkout_query?: TelegramPaymentDetails & { id: string; from: TelegramUser };
 };
 
 export type TelegramPrivateTextMessage = {
@@ -221,6 +228,53 @@ function getTelegramBotToken() {
   return token;
 }
 
+function telegramApiUrl(method: string, token = getTelegramBotToken()) {
+  const test = process.env.TELEGRAM_TEST_MODE === "true" ? "/test" : "";
+  return `https://api.telegram.org/bot${token}${test}/${method}`;
+}
+
+async function callTelegramPaymentApi<T>(method: string, body: Record<string, unknown>, timeoutMs: number) {
+  const response = await fetch(telegramApiUrl(method), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await response.json() as { ok: boolean; result?: T };
+  if (!response.ok || !data.ok || !data.result) {
+    throw new TelegramApiError(response.status, `${method} failed.`);
+  }
+  return data.result;
+}
+
+export function sendThreadsAgentInvoice(chatId: number, payload: string, stars: number) {
+  return callTelegramPaymentApi("sendInvoice", {
+    chat_id: chatId,
+    title: "Threads-агент",
+    description: "HTML-инструкция по сборке своего AI-агента для Threads",
+    payload,
+    currency: "XTR",
+    prices: [{ label: "HTML-инструкция", amount: stars }],
+    start_parameter: "threads_agent",
+    protect_content: true,
+  }, 8000);
+}
+
+export function answerStarsPreCheckout(id: string, approved: boolean) {
+  return callTelegramPaymentApi<boolean>("answerPreCheckoutQuery", {
+    pre_checkout_query_id: id,
+    ok: approved,
+    ...(approved ? {} : { error_message: "Оплата недоступна. Вернись к предложению или напиши в /paysupport." }),
+  }, 4000);
+}
+
+export function refundStarPayment(userId: number, chargeId: string) {
+  return callTelegramPaymentApi<boolean>("refundStarPayment", {
+    user_id: userId,
+    telegram_payment_charge_id: chargeId,
+  }, 8000);
+}
+
 export async function verifyTelegramWebhookSecret(request: Request) {
   const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 
@@ -298,7 +352,7 @@ export class TelegramApiError extends Error {
 }
 
 export async function sendVideoNote(chatId: number, fileId: string) {
-  const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendVideoNote`, {
+  const response = await fetch(telegramApiUrl("sendVideoNote"), {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, video_note: fileId }), signal: AbortSignal.timeout(8_000),
   });
@@ -314,7 +368,7 @@ export async function sendPhoto(chatId: number, photo: string | Uint8Array, capt
   if (replyMarkup) body.set("reply_markup", JSON.stringify(replyMarkup));
   if (typeof photo === "string") body.set("photo", photo);
   else body.set("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), "visual.png");
-  const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendPhoto`, {
+  const response = await fetch(telegramApiUrl("sendPhoto"), {
     method: "POST", body, signal: AbortSignal.timeout(8_000),
   });
   const data = await response.json() as { ok: boolean; result?: { photo?: { file_id: string }[] }; description?: string; parameters?: { retry_after?: number } };
@@ -334,7 +388,7 @@ export async function captureAdminMedia(message: TelegramPrivateTextMessage) {
 
 export async function getTelegramFileDownloadUrl(fileId: string) {
   const token = getTelegramBotToken();
-  const response = await fetch(`https://api.telegram.org/bot${token}/getFile`, {
+  const response = await fetch(telegramApiUrl("getFile", token), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -350,11 +404,12 @@ export async function getTelegramFileDownloadUrl(fileId: string) {
     throw new Error(data.description || "Telegram getFile failed.");
   }
 
-  return `https://api.telegram.org/file/bot${token}/${data.result.file_path}`;
+  const test = process.env.TELEGRAM_TEST_MODE === "true" ? "/test" : "";
+  return `https://api.telegram.org/file/bot${token}${test}/${data.result.file_path}`;
 }
 
 export async function answerCallbackQuery(callbackQueryId: string, text?: string) {
-  const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/answerCallbackQuery`, {
+  const response = await fetch(telegramApiUrl("answerCallbackQuery"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -376,7 +431,7 @@ let botUsername: Promise<string> | undefined;
 
 export function getTelegramBotUsername() {
   return botUsername ??= (async () => {
-    const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/getMe`);
+    const response = await fetch(telegramApiUrl("getMe"));
     const data = await response.json() as { ok: boolean; result?: { username?: string }; description?: string };
     if (!response.ok || !data.ok || !data.result?.username) {
       throw new Error(data.description || "Telegram getMe failed.");
@@ -390,7 +445,7 @@ export function getTelegramBotUsername() {
 
 export async function editTextMessage(chatId: number, messageId: number, text: string, replyMarkup?: TelegramReplyMarkup) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/editMessageText`, {
+  const response = await fetch(telegramApiUrl("editMessageText"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -415,7 +470,7 @@ export async function editTextMessage(chatId: number, messageId: number, text: s
 export async function sendTextMessage(chatId: number, text: string, replyMarkup?: TelegramReplyMarkup, timeoutMs?: number) {
   const formattedText = convertMarkdownToTelegramHtml(text);
 
-  const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
+  const response = await fetch(telegramApiUrl("sendMessage"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -453,18 +508,21 @@ export async function sendTextMessages(chatId: number, text: string, replyMarkup
   return results;
 }
 
-export async function sendDocument(chatId: number, content: string, fileName: string, caption?: string) {
+export async function sendDocument(
+  chatId: number, content: string | Blob, fileName: string, caption?: string, timeoutMs?: number,
+) {
   const formData = new FormData();
   formData.set("chat_id", String(chatId));
-  formData.set("document", new Blob([content], { type: "text/csv;charset=utf-8" }), fileName);
+  formData.set("document", typeof content === "string" ? new Blob([content], { type: "text/csv;charset=utf-8" }) : content, fileName);
 
   if (caption) {
     formData.set("caption", caption);
   }
 
-  const response = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendDocument`, {
+  const response = await fetch(telegramApiUrl("sendDocument"), {
     method: "POST",
     body: formData,
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   const data = (await response.json()) as TelegramSendMessageResponse;
 

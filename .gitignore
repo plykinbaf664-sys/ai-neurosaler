@@ -22,6 +22,7 @@
 
 # local runtime data
 /.data/
+/.private/
 
 # misc
 .DS_Store

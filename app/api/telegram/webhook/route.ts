@@ -24,6 +24,7 @@ import {
 import { handleTelegramAdminMessage } from "@/lib/telegram-admin";
 import { handleAiMapTelegram } from "@/lib/neiroclozer/ai-map-telegram";
 import { sendWelcomeVideo } from "@/lib/neiroclozer/visuals";
+import { handleThreadsAgentOffer, handleThreadsPaymentCommand, handleThreadsPaymentUpdate } from "@/lib/neiroclozer/threads-agent-stars";
 import { handleLibraryContextMessage, handleLibraryTelegramAction } from "@/lib/library/telegram";
 import { BALL_SPIN_ACTION } from "@/lib/prediction-ball";
 import { trackUserEvent } from "@/lib/tracking/events";
@@ -892,6 +893,10 @@ export async function POST(request: Request) {
 
     const update = (await request.json()) as Parameters<typeof parseTelegramPrivateTextMessage>[0];
 
+    if (await handleThreadsPaymentUpdate(update)) {
+      return Response.json({ ok: true, payment: true });
+    }
+
     const incomingMessage = parseTelegramPrivateTextMessage(update);
 
     if (!incomingMessage) {
@@ -905,6 +910,9 @@ export async function POST(request: Request) {
       });
     }
 
+    if (await handleThreadsPaymentCommand(incomingMessage)) {
+      return Response.json({ ok: true, paymentCommand: true });
+    }
     if (await handleTelegramAdminMessage(incomingMessage)) {
       return Response.json({ ok: true, admin: true });
     }
@@ -918,6 +926,9 @@ export async function POST(request: Request) {
     }
 
     let existingLead = await getLeadByTelegramUserId(incomingMessage.telegramUserId);
+    if (await handleThreadsAgentOffer(incomingMessage, existingLead?.id)) {
+      return Response.json({ ok: true, threadsAgent: true });
+    }
     if (await handleAiMapTelegram(incomingMessage, expertProfile, existingLead)) {
       return Response.json({ ok: true, aiMap: true });
     }

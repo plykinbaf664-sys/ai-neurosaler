@@ -38,6 +38,7 @@ import { getMiniAppUrl } from "@/lib/public-links";
 import { AI_MAP_ACTION, AI_MAP_ONBOARDING, isAiMapEnabled } from "@/lib/neiroclozer/ai-map";
 import { sendGeneratedVisual, sendWelcomeVideo } from "@/lib/neiroclozer/visuals";
 import { stopAiMapFollowups } from "@/lib/storage";
+import { THREADS_AGENT_BACK, THREADS_AGENT_OPEN, THREADS_AGENT_WELCOME } from "@/lib/neiroclozer/threads-agent-stars";
 
 const MAIN_MENU_ACTION = "nav:menu";
 const MARKETING_ACTION = "nav:marketing";
@@ -63,6 +64,7 @@ function mainMenuMarkup(baseUrl: string) {
       ...LIBRARY_CATEGORIES.map((category) => [
         { text: category.buttonLabel, callback_data: `${CATEGORY_PREFIX}${category.slug}` },
       ]),
+      [{ text: "🤖 Threads-агент", callback_data: THREADS_AGENT_OPEN }],
       ...(!isAiMapEnabled() && miniAppUrl ? [[{ text: "✨ Мой маршрут и награды", web_app: { url: miniAppUrl } }]] : []),
     ],
   };
@@ -167,13 +169,13 @@ async function showMainMenu(message: TelegramPrivateTextMessage, lead: LeadRow, 
     message.telegramChatId,
     lead,
     expertProfileId,
-    isAiMapEnabled() ? AI_MAP_ONBOARDING : [
+    (isAiMapEnabled() ? AI_MAP_ONBOARDING : [
       "**Привет! Ты в Neiroclozer — AI-навигаторе по экосистеме Александра.**",
       "",
       "Наша задача — помочь тебе не просто попробовать AI, а найти, где он реально улучшит жизнь, работу или бизнес: сэкономит время, уберёт рутину и покажет новые точки роста.",
       "",
       "Напиши своими словами, что хочешь улучшить — подберу, с чего начать. Или выбери направление:",
-    ].join("\n"),
+    ].join("\n")) + "\n\n" + THREADS_AGENT_WELCOME,
     mainMenuMarkup(baseUrl),
   );
 }
@@ -284,7 +286,10 @@ export async function handleLibraryTelegramAction(input: {
 
   const { message, expertProfile } = input;
   const isStart = (isAiMapEnabled() ? /^\/(?:start|menu)(?:@[a-z0-9_]+)?(?:\s+\S+)?$/i : /^\/(?:start|menu)(?:@[a-z0-9_]+)?$/i).test(message.text.trim());
+  const backFromThreads = message.text === THREADS_AGENT_BACK && message.callbackQueryId &&
+    message.telegramUserId === message.telegramChatId;
   const isLibraryAction =
+    backFromThreads ||
     message.text === MAIN_MENU_ACTION ||
     message.text === MARKETING_ACTION ||
     message.text.startsWith(CATEGORY_PREFIX) ||
@@ -367,10 +372,10 @@ export async function handleLibraryTelegramAction(input: {
     return { handled: true, startMarketing: false, lead };
   }
 
-  if (isStart || message.text === MAIN_MENU_ACTION) {
+  if (isStart || message.text === MAIN_MENU_ACTION || backFromThreads) {
     await trackUserEvent({
       userId: lead.id,
-      eventName: message.text === MAIN_MENU_ACTION ? "library_returned" : "library_opened",
+      eventName: isStart ? "library_opened" : "library_returned",
       metadata: { source: "telegram" },
     });
     await showMainMenu(message, lead, expertProfile.id, input.publicBaseUrl);

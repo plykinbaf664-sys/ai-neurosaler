@@ -83,7 +83,7 @@ function buildUrl(resource: string, query: Record<string, QueryValue> = {}) {
 async function supabaseRequest<T>(
   resource: string,
   query: Record<string, QueryValue> = {},
-  init: { method?: string; body?: unknown; prefer?: string } = {},
+  init: { method?: string; body?: unknown; prefer?: string; signal?: AbortSignal } = {},
 ) {
   const { serviceRoleKey } = getSupabaseConfig();
   const response = await fetch(buildUrl(resource, query), {
@@ -97,6 +97,7 @@ async function supabaseRequest<T>(
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     cache: "no-store",
+    signal: init.signal,
   });
 
   if (!response.ok) {
@@ -109,6 +110,70 @@ async function supabaseRequest<T>(
   }
 
   return { data: (await response.json()) as T, response };
+}
+
+type ThreadsAgentCommerceResult = {
+  busy?: boolean;
+  accepted?: boolean;
+  purchase_id?: string | null;
+  pending?: boolean;
+  invoice_id?: string;
+  approved?: boolean;
+  telegram_user_id?: number;
+  charge_id?: string;
+  provider?: "stars" | "tribute";
+  tribute_purchase_id?: number;
+  amount?: number;
+  refunded?: boolean;
+  awaiting_start?: boolean;
+};
+
+type ThreadsAgentCommerceInput = {
+  p_action: "lookup" | "accept_terms" | "issue" | "approve" | "settle" | "observe_refund"
+    | "settle_tribute" | "observe_tribute_refund"
+    | "claim_delivery" | "claim_resend" | "finish_delivery" | "claim_notice" | "finish_notice"
+    | "claim_refund" | "finish_refund";
+  p_bot_scope: string;
+  p_telegram_user_id?: number;
+  p_invoice_id?: string;
+  p_amount?: number;
+  p_terms_key?: string;
+  p_terms_version?: string;
+  p_terms_url?: string;
+  p_pre_checkout_id?: string;
+  p_charge_id?: string;
+  p_tribute_purchase_id?: number;
+  p_tribute_transaction_id?: number;
+  p_tribute_product_id?: number;
+  p_provider?: "stars" | "tribute";
+  p_purchase_id?: string;
+  p_claim?: string;
+  p_success?: boolean;
+};
+
+// Commerce always uses durable storage, including while new sales are disabled.
+export async function threadsAgentCommerce(input: ThreadsAgentCommerceInput) {
+  const { data } = await supabaseRequest<ThreadsAgentCommerceResult | null>("rpc/threads_agent_commerce", {}, {
+    method: "POST", body: input, signal: AbortSignal.timeout(2400),
+  });
+  return data;
+}
+
+export async function readPrivateThreadsAgentAsset() {
+  const { url, serviceRoleKey } = getSupabaseConfig();
+  const request = {
+    headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+    cache: "no-store" as const,
+    signal: AbortSignal.timeout(2400),
+  };
+  const [bucket, response] = await Promise.all([
+    fetch(`${url}/storage/v1/bucket/threads-agent`, request),
+    fetch(`${url}/storage/v1/object/authenticated/threads-agent/threads-agent.html`, request),
+  ]);
+  if (!bucket.ok || (await bucket.json() as { public?: boolean }).public !== false || !response.ok) {
+    throw new Error("Private Threads Agent asset unavailable");
+  }
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 async function selectRows<T>(resource: string, query: Record<string, QueryValue>) {
