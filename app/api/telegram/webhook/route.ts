@@ -23,9 +23,11 @@ import {
 } from "@/lib/storage";
 import { handleTelegramAdminMessage } from "@/lib/telegram-admin";
 import { handleAiMapTelegram } from "@/lib/neiroclozer/ai-map-telegram";
+import { CONTENT_OS_BACK, CONTENT_OS_BUTTON, handleContentOsTelegram } from "@/lib/neiroclozer/content-os-telegram";
 import { sendWelcomeVideo } from "@/lib/neiroclozer/visuals";
 import { handleThreadsAgentOffer, handleThreadsPaymentCommand, handleThreadsPaymentUpdate } from "@/lib/neiroclozer/threads-agent-stars";
 import { handleLibraryContextMessage, handleLibraryTelegramAction } from "@/lib/library/telegram";
+import { isLibraryEnabled } from "@/lib/library/config";
 import { BALL_SPIN_ACTION } from "@/lib/prediction-ball";
 import { trackUserEvent } from "@/lib/tracking/events";
 import { buildNeiroPrompt } from "@/lib/neiroclozer/prompt-builder";
@@ -115,6 +117,33 @@ function buildAuditBookingMarkup() {
   };
 }
 
+function withContentOsButton(markup?: Parameters<typeof sendTextMessage>[2]) {
+  return {
+    ...markup,
+    inline_keyboard: [...(markup?.inline_keyboard ?? []), [CONTENT_OS_BUTTON]],
+  };
+}
+
+function withEntryNavigation(markup?: Parameters<typeof sendTextMessage>[2]) {
+  return withMainMenu(isLibraryEnabled() ? markup : withContentOsButton(markup));
+}
+
+async function showLegacyContentOsMenu(chatId: number, lead: LeadRow | null) {
+  const stage = lead?.current_stage ?? "";
+  const question = getMarketingRoiQuizQuestion(stage);
+  if (question) {
+    await sendTextMessage(chatId, question.text, withContentOsButton(getMarketingRoiQuizKeyboard(stage)));
+    return;
+  }
+
+  const entryKeyboard = lead ? undefined : { inline_keyboard: [[{ text: "Начать", callback_data: "/start" }]] };
+  await sendTextMessage(
+    chatId,
+    lead ? "Главное меню\n\nМожешь продолжить разговор здесь." : "Главное меню",
+    withContentOsButton(entryKeyboard),
+  );
+}
+
 async function sendMarketingRoiQuizQuestion(chatId: number, leadId: string, expertProfileId: string, stage: string) {
   const question = getMarketingRoiQuizQuestion(stage);
 
@@ -122,7 +151,7 @@ async function sendMarketingRoiQuizQuestion(chatId: number, leadId: string, expe
     return null;
   }
 
-  const result = await sendTextMessage(chatId, question.text, withMainMenu(getMarketingRoiQuizKeyboard(stage)));
+  const result = await sendTextMessage(chatId, question.text, withEntryNavigation(getMarketingRoiQuizKeyboard(stage)));
   await insertMessage({
     leadId,
     expertProfileId,
@@ -913,7 +942,11 @@ export async function POST(request: Request) {
     if (await handleThreadsPaymentCommand(incomingMessage)) {
       return Response.json({ ok: true, paymentCommand: true });
     }
-    if (await handleTelegramAdminMessage(incomingMessage)) {
+    if (await handleContentOsTelegram(incomingMessage)) {
+      return Response.json({ ok: true, contentOs: true });
+    }
+    const backFromContentOs = incomingMessage.callbackQueryId && incomingMessage.text === CONTENT_OS_BACK;
+    if (!backFromContentOs && await handleTelegramAdminMessage(incomingMessage)) {
       return Response.json({ ok: true, admin: true });
     }
     if (await captureAdminMedia(incomingMessage)) return Response.json({ ok: true, adminMedia: true });
@@ -926,6 +959,10 @@ export async function POST(request: Request) {
     }
 
     let existingLead = await getLeadByTelegramUserId(incomingMessage.telegramUserId);
+    if (backFromContentOs && !isLibraryEnabled()) {
+      await showLegacyContentOsMenu(incomingMessage.telegramChatId, existingLead);
+      return Response.json({ ok: true, contentOsMenu: true });
+    }
     if (await handleThreadsAgentOffer(incomingMessage, existingLead?.id)) {
       return Response.json({ ok: true, threadsAgent: true });
     }
@@ -1113,7 +1150,7 @@ export async function POST(request: Request) {
       const questionResult = await sendTextMessage(
         incomingMessage.telegramChatId,
         expertProfile.first_qual_question,
-        withMainMenu(),
+        withEntryNavigation(),
       );
       await insertMessage({
         leadId: lead.id,
@@ -1138,7 +1175,8 @@ export async function POST(request: Request) {
         ]);
         await sendAndStoreKnowledgeReply({ chatId: incomingMessage.telegramChatId, lead: updatedLead,
           expertProfile, offers, faq, objections, messages,
-          replyMarkup: getMarketingRoiQuizKeyboard(updatedLead.current_stage),
+          replyMarkup: isLibraryEnabled() ? getMarketingRoiQuizKeyboard(updatedLead.current_stage)
+            : withContentOsButton(getMarketingRoiQuizKeyboard(updatedLead.current_stage)),
           preserveStage: true,
           context: `Current quiz question (keep pending, do not infer an answer): ${getMarketingRoiQuizQuestion(updatedLead.current_stage)?.text}. Reply to the user's actual message in Russian. The existing answer buttons allow returning to the quiz.`,
         });
@@ -1236,6 +1274,7 @@ export async function POST(request: Request) {
         faq,
         objections,
         messages,
+        replyMarkup: !isLibraryEnabled() && isStartCommand(incomingMessage.text) ? withContentOsButton() : undefined,
       });
     }
 

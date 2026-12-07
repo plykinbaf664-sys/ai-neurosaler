@@ -36,6 +36,7 @@ import { trackUserEvent } from "@/lib/tracking/events";
 import { BALL_OPEN_ACTION, handlePredictionBall, isPredictionBallAction } from "@/lib/prediction-ball";
 import { getMiniAppUrl } from "@/lib/public-links";
 import { AI_MAP_ACTION, AI_MAP_ONBOARDING, isAiMapEnabled } from "@/lib/neiroclozer/ai-map";
+import { CONTENT_OS_BACK, CONTENT_OS_BUTTON } from "@/lib/neiroclozer/content-os-telegram";
 import { sendGeneratedVisual, sendWelcomeVideo } from "@/lib/neiroclozer/visuals";
 import { stopAiMapFollowups } from "@/lib/storage";
 import { THREADS_AGENT_BACK, THREADS_AGENT_OPEN, THREADS_AGENT_WELCOME } from "@/lib/neiroclozer/threads-agent-stars";
@@ -64,6 +65,7 @@ function mainMenuMarkup(baseUrl: string) {
       ...LIBRARY_CATEGORIES.map((category) => [
         { text: category.buttonLabel, callback_data: `${CATEGORY_PREFIX}${category.slug}` },
       ]),
+      [CONTENT_OS_BUTTON],
       [{ text: "🤖 Threads-агент", callback_data: THREADS_AGENT_OPEN }],
       ...(!isAiMapEnabled() && miniAppUrl ? [[{ text: "✨ Мой маршрут и награды", web_app: { url: miniAppUrl } }]] : []),
     ],
@@ -288,8 +290,10 @@ export async function handleLibraryTelegramAction(input: {
   const isStart = (isAiMapEnabled() ? /^\/(?:start|menu)(?:@[a-z0-9_]+)?(?:\s+\S+)?$/i : /^\/(?:start|menu)(?:@[a-z0-9_]+)?$/i).test(message.text.trim());
   const backFromThreads = message.text === THREADS_AGENT_BACK && message.callbackQueryId &&
     message.telegramUserId === message.telegramChatId;
+  const backFromContentOs = message.callbackQueryId && message.text === CONTENT_OS_BACK;
   const isLibraryAction =
     backFromThreads ||
+    backFromContentOs ||
     message.text === MAIN_MENU_ACTION ||
     message.text === MARKETING_ACTION ||
     message.text.startsWith(CATEGORY_PREFIX) ||
@@ -372,7 +376,7 @@ export async function handleLibraryTelegramAction(input: {
     return { handled: true, startMarketing: false, lead };
   }
 
-  if (isStart || message.text === MAIN_MENU_ACTION || backFromThreads) {
+  if (isStart || message.text === MAIN_MENU_ACTION || backFromThreads || backFromContentOs) {
     await trackUserEvent({
       userId: lead.id,
       eventName: isStart ? "library_opened" : "library_returned",

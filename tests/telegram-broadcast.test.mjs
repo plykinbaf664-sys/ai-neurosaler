@@ -265,6 +265,29 @@ test("webhook routes plain admin posts before user flow and preserves nonadmin m
   assert.equal(await store.getLeadByTelegramUserId(admin), null);
 });
 
+test("CONTENT OS download and return preserve an admin broadcast draft", async () => {
+  const job = structuredClone(await draft());
+  const from = { id: admin };
+  const sendUpdate = async (text, callback = false) => {
+    const message = { message_id: ++seq, from, chat: { id: admin, type: "private" }, text };
+    const update = callback ? { callback_query: { id: `download-${seq}`, from, message, data: text } } : { message };
+    const response = await POST(new Request("https://example.test/api/telegram/webhook", {
+      method: "POST", headers: { "x-telegram-bot-api-secret-token": "test-secret" }, body: JSON.stringify(update),
+    }));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.equal((await sendUpdate("/start content_os")).contentOs, true);
+  assert.deepEqual(await current(), job);
+  const [[back]] = calls.find(call => call.method === "sendDocument").reply_markup.inline_keyboard;
+  await sendUpdate(back.callback_data, true);
+  assert.deepEqual(await current(), job);
+  const download = calls.at(-1).reply_markup.inline_keyboard.flat().find(button => button.callback_data === "content-os:open");
+  assert.ok(download);
+  assert.equal((await sendUpdate(download.callback_data, true)).contentOs, true);
+  assert.deepEqual(await current(), job);
+});
+
 test("queue callback rejects malformed requests; empty audience completes in background", async () => {
   assert.equal((await queueCallback(new Request("https://test/api/queues/broadcasts", { method: "POST", body: "{}" }))).status, 400);
   await queue();

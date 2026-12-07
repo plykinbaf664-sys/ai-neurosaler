@@ -510,6 +510,7 @@ export async function sendTextMessages(chatId: number, text: string, replyMarkup
 
 export async function sendDocument(
   chatId: number, content: string | Blob, fileName: string, caption?: string, timeoutMs?: number,
+  replyMarkup?: TelegramReplyMarkup,
 ) {
   const formData = new FormData();
   formData.set("chat_id", String(chatId));
@@ -517,6 +518,9 @@ export async function sendDocument(
 
   if (caption) {
     formData.set("caption", caption);
+  }
+  if (replyMarkup) {
+    formData.set("reply_markup", JSON.stringify(replyMarkup));
   }
 
   const response = await fetch(telegramApiUrl("sendDocument"), {

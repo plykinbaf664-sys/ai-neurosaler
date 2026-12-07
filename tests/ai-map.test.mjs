@@ -2,7 +2,7 @@ import "./register-typescript.mjs";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -86,9 +86,109 @@ test("new start has the AI-map CTA, both direct categories and Threads Agent, wi
   assert.match(messages().at(-1).text, /7 минут/);
   assert.match(messages().at(-1).text, /AI-карт/);
   assert.match(messages().at(-1).text, /Также я собрал готовые AI-решения для работы и повседневной жизни, которые ты можешь попробовать самостоятельно\.\n\n🔥 Новинка: Threads-агент\. Узнай, как собрать собственного AI-агента, который будет искать потенциальных клиентов в Threads по горячим запросам$/u);
-  assert.deepEqual(buttons().map(b => b.text), ["🔥 Получить AI-карту бизнеса", "🧠 AI для жизни", "🚀 AI для бизнеса", "🤖 Threads-агент"]);
+  assert.deepEqual(buttons().map(b => b.text), [
+    "🔥 Получить AI-карту бизнеса", "🧠 AI для жизни", "🚀 AI для бизнеса", "📦 CONTENT OS PERSONAL 2.1", "🤖 Threads-агент",
+  ]);
   const lead = await storage.getLeadByTelegramUserId(nextUser);
   assert.ok((await storage.getRecentUserEvents(lead.id)).some(e => e.event_name === "welcome_video_sent"));
+});
+
+test("CONTENT OS deep link sends the supplied ZIP immediately and lets a new user open the main menu", async () => {
+  process.env.WELCOME_VIDEO_ENABLED = "true";
+  process.env.WELCOME_VIDEO_NOTE_FILE_ID = "welcome-circle";
+  const user = ++nextUser;
+  assert.equal((await post("/start@MapTestBot content_os", user)).contentOs, true);
+  assert.deepEqual(calls.map(call => call.method), ["sendDocument"]);
+  const delivery = calls[0];
+  assert.equal(delivery.chat_id, String(user));
+  assert.equal(delivery.document.name, "CONTENT_OS_PERSONAL_v2.1.zip");
+  assert.equal(delivery.document.type, "application/zip");
+  assert.deepEqual(
+    Buffer.from(await delivery.document.arrayBuffer()),
+    await readFile(new URL("../CONTENT_OS_PERSONAL_v2.1.zip", import.meta.url)),
+  );
+  assert.equal(delivery.caption, [
+    "Ваш персональный ИИ-отдел маркетинга.",
+    "9 профессиональных модулей: от создания контента и дизайна до продающих офферов, стратегий и воронок.",
+    "Настройте ассистента под себя и свой бизнес по готовой инструкции.",
+    "👇 Забирайте CONTENT OS PERSONAL 2.1.",
+  ].join("\n\n"));
+  assert.equal(await storage.getLeadByTelegramUserId(user), null);
+  const [[back]] = JSON.parse(delivery.reply_markup).inline_keyboard;
+  assert.equal(back.text, "🏠 Главное меню");
+  assert.equal((await post(back.callback_data, user, true)).library, true);
+  assert.ok(buttons().some(button => button.callback_data === "content-os:open"));
+});
+
+test("CONTENT OS starts and menu buttons send the same archive without interrupting an active AI map", async () => {
+  const user = ++nextUser;
+  await post("/start", user);
+  const download = buttons().find(button => button.callback_data === "content-os:open");
+  assert.ok(download);
+  await post("ai:map", user, true);
+  const lead = await storage.getLeadByTelegramUserId(user);
+  assert.equal(lead.current_stage, "ai_map_diagnosis");
+  const profile = await storage.getUserLibraryProfile(lead.id);
+  calls.length = 0;
+
+  assert.equal((await post(download.callback_data, user, true)).contentOs, true);
+  assert.equal((await post("/start content_os", user)).contentOs, true);
+  assert.deepEqual(calls.map(call => call.method), ["answerCallbackQuery", "sendDocument", "sendDocument"]);
+  const [, fromMenu, fromLink] = calls;
+  assert.equal(fromMenu.document.name, fromLink.document.name);
+  assert.equal(fromMenu.document.type, fromLink.document.type);
+  assert.deepEqual(await fromMenu.document.arrayBuffer(), await fromLink.document.arrayBuffer());
+  assert.equal(fromMenu.caption, fromLink.caption);
+  assert.equal(fromMenu.reply_markup, fromLink.reply_markup);
+  assert.deepEqual(await storage.getLeadByTelegramUserId(user), lead);
+  const [[back]] = JSON.parse(fromMenu.reply_markup).inline_keyboard;
+  assert.equal((await post(back.callback_data, user, true)).library, true);
+  assert.ok(buttons().some(button => button.callback_data === "content-os:open"));
+  assert.equal((await storage.getLeadByTelegramUserId(user)).current_stage, lead.current_stage);
+  assert.deepEqual(await storage.getUserLibraryProfile(lead.id), profile);
+});
+
+test("CONTENT OS return with library and AI map off keeps the pending quiz question and its buttons", async () => {
+  Object.assign(process.env, { AI_MAP_ENABLED: "false", LIBRARY_ENABLED: "false" });
+  await storage.updateRuntimeSettings({ entryFlowMode: "quiz" });
+  const user = ++nextUser;
+  await post("/start", user);
+  assert.match(messages().at(-1).text, /1\/3/);
+  assert.ok(buttons().some(button => button.callback_data === "content-os:open"));
+  await post("A", user, true);
+  const lead = await storage.getLeadByTelegramUserId(user);
+  assert.equal(lead.current_stage, "marketing_roi_quiz_q2");
+
+  calls.length = 0;
+  assert.equal((await post("/start content_os", user)).contentOs, true);
+  const [[back]] = JSON.parse(calls[0].reply_markup).inline_keyboard;
+  assert.equal((await post(back.callback_data, user, true)).contentOsMenu, true);
+  assert.deepEqual(calls.map(call => call.method), ["sendDocument", "answerCallbackQuery", "sendMessage"]);
+  assert.match(messages().at(-1).text, /2\/3/);
+  assert.deepEqual(buttons().map(button => button.callback_data), ["A", "B", "C", "D", "content-os:open"]);
+  assert.deepEqual(await storage.getLeadByTelegramUserId(user), lead);
+  await post("B", user, true);
+  assert.match(messages().at(-1).text, /3\/3/);
+  await post("/start", user);
+  assert.match(messages().at(-1).text, /1\/3/);
+});
+
+test("a new user can return to the legacy menu, download again, or explicitly start onboarding", async () => {
+  Object.assign(process.env, { AI_MAP_ENABLED: "false", LIBRARY_ENABLED: "false" });
+  await storage.updateRuntimeSettings({ entryFlowMode: "quiz" });
+  const user = ++nextUser;
+  assert.equal((await post("/start content_os", user)).contentOs, true);
+  const [[back]] = JSON.parse(calls[0].reply_markup).inline_keyboard;
+  assert.equal((await post(back.callback_data, user, true)).contentOsMenu, true);
+  assert.equal(messages().at(-1).text, "Главное меню");
+  assert.equal(await storage.getLeadByTelegramUserId(user), null);
+  const [onboarding, download] = buttons();
+  assert.equal(onboarding.text, "Начать");
+  assert.equal((await post(download.callback_data, user, true)).contentOs, true);
+  assert.equal(await storage.getLeadByTelegramUserId(user), null);
+  await post(onboarding.callback_data, user, true);
+  assert.match(messages().at(-1).text, /1\/3/);
+  assert.equal((await storage.getLeadByTelegramUserId(user)).current_stage, "marketing_roi_quiz_q1");
 });
 
 test("missing video and Telegram video errors both leave onboarding available", async () => {
