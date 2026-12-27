@@ -48,3 +48,11 @@ Implemented and verified: 39 tests in the full suite, 12 conversation/audit/jour
 additionally run with Qwen mocks, ESLint and production build all passed. Config-only CLI
 correctly reports the missing QWEN_API_KEY. Local provider is set to qwen; existing secrets
 are retained. No live AI calls, database writes or deployment occurred in this follow-up.
+
+## Журнал разработки — TRUE SPACE Revenue OS, 27 декабря 2026
+
+- Ветка `feature/revenue-os-traffic-hub`, база `f310662`. В 020 синхронизированы проверки v1, отозваны унаследованные права записи и добавлена остановка кандидата с атомарной блокировкой `pending`-заданий. Добавлены общие фикстуры и автоматические тесты с двумя подключениями.
+- Node.js 24.14.1 — 189 тестов, в том числе 77 новых тестов Traffic Hub. PostgreSQL 17.12 — 13 проверок, включая действительное параллельное выполнение, обе гонки остановки и модель прав legacy Supabase. ESLint, TypeScript и сборка Next.js прошли. Сборка выдала предупреждение о регионе локального QueueClient.
+- На PGlite прошли повторные проверки Broadcast, Journey и Threads Agent Stars/Tribute через штатные сценарии миграций. Внешние вызовы заменены заглушками.
+- [ExecPlan Traffic Hub](plans/traffic-hub.md) содержит инвентаризацию PostgREST, Storage и платежей, сравнение с TG Secretary, порядок перехода и условия отката. Аудит источников выполнен по Git. Проверки рабочего источника, Docker, переноса и восстановления собственной БД относятся к следующему этапу.
+- Независимая проверка — PASS. Developer `/root/traffic_developer`, Supervisor `/root/traffic_supervisor`. Supervisor повторил 189 тестов Node, 13 тестов PostgreSQL, линтер и проверку типов. Коммит ядра — `005eb78`.
