@@ -1,8 +1,6 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { readPrivateThreadsAgentAsset, threadsAgentCommerce } from "@/lib/storage/supabase";
+import { hasDurableCommerce, readVerifiedThreadsAgentAsset, threadsAgentCommerce } from "@/lib/storage/commerce";
 import {
   getTributeCheckout, getTributeReceiptSettings, hasTributeSignature, refundTributePurchase, verifyTributeProduct,
 } from "@/lib/neiroclozer/threads-agent-tribute";
@@ -83,7 +81,7 @@ function saleSettings() {
   const supportUrl = merchantLink(process.env.THREADS_AGENT_SUPPORT_URL);
   const version = process.env.THREADS_AGENT_TERMS_VERSION?.trim();
   if (process.env.THREADS_AGENT_SALES_ENABLED !== "true" || !authenticatedCommerce() ||
-    process.env.STORAGE_DRIVER?.trim().toLowerCase() !== "supabase" || !adminId() ||
+    !hasDurableCommerce() || !adminId() ||
     (!amount && !tribute) ||
     !termsUrl || !supportUrl || !version || version.length > 64) return null;
 
@@ -93,11 +91,7 @@ function saleSettings() {
 }
 
 async function verifiedAsset() {
-  const bytes = process.env.VERCEL || process.env.NODE_ENV === "production"
-    ? await readPrivateThreadsAgentAsset()
-    : await readFile(join(process.cwd(), ".private", "threads-agent", FILE_NAME));
-  if (createHash("sha256").update(bytes).digest("hex") !== FILE_SHA256) throw new Error("Threads Agent asset checksum mismatch");
-  return bytes;
+  return readVerifiedThreadsAgentAsset(FILE_SHA256);
 }
 
 async function readySale(verifyTribute = false) {
@@ -332,7 +326,7 @@ export async function handleThreadsAgentOffer(message: TelegramPrivateTextMessag
     await trackUserEvent({ userId: leadId, eventName: "threads_agent_opened" }).catch(() => undefined);
   }
 
-  const canCheckAccess = authenticatedCommerce() && process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const canCheckAccess = authenticatedCommerce() && hasDurableCommerce();
   const access = canCheckAccess ? await commerce({ p_action: "lookup", p_telegram_user_id: chat }).catch(() => null) : null;
   if (access?.purchase_id) {
     if (action === RESEND) {

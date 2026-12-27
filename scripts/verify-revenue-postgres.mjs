@@ -1,0 +1,375 @@
+// Creates authenticated loopback-only databases and random credentials for a single rehearsal.
+import "../tests/register-typescript.mjs";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { closeSync, openSync } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+const { readVerifiedThreadsAgentAsset } = await import("../lib/storage/commerce.ts");
+import { checkAdapters, checkTraffic } from "./verify-revenue-adapters.mjs";
+
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+  !/^(?:PG[A-Z_]+|REVENUE_(?:SOURCE|TARGET|BACKUP)_URL|POSTGRES_(?:URL|TLS_CA)|SUPABASE_(?:URL|SERVICE_ROLE_KEY))$/i.test(name)));
+const password = () => randomBytes(32).toString("hex");
+const restJwtSecret = password();
+const jwtBody = [JSON.stringify({ alg: "HS256", typ: "JWT" }), JSON.stringify({ role: "neuroseller_app" })]
+  .map(part => Buffer.from(part).toString("base64url")).join(".");
+const restJwt = jwtBody + "." + createHmac("sha256", restJwtSecret).update(jwtBody).digest("base64url");
+const users = {
+  revenue_admin: password(),
+  neuroseller_app: password(),
+  neuroseller_migrator: password(),
+  neuroseller_backup: password(),
+  traffic_app: password(),
+  tg_secretary_app: password(),
+  tg_secretary_migrator: password(),
+  tg_secretary_backup: password(),
+};
+for (const [user, secret] of Object.entries(users)) env[user.toUpperCase() + "_PASSWORD"] = secret;
+const root = resolve(".data");
+await mkdir(root, { recursive: true });
+const work = await mkdtemp(join(root, "revenue-rehearsal-"));
+const cluster = join(work, "cluster");
+const log = join(work, "postgres.log");
+let ssl = false;
+const pw = join(work, "init-password");
+let started = false;
+let postgrest;
+let success = false;
+
+function binary(name, dir = process.env.REVENUE_PG_BIN) {
+  return dir ? join(dir, name + (process.platform === "win32" ? ".exe" : "")) : name;
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    windowsHide: true, timeout: 120_000, encoding: "utf8", env,
+    maxBuffer: 5 * 1024 * 1024, ...options,
+  });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function check(result, name, expected = 0) {
+  if (result.status !== expected) throw new Error(name + " exited " + result.status + "\n" + result.stdout + "\n" + result.stderr);
+  return result.stdout;
+}
+
+async function port() {
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const selected = server.address().port;
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return selected;
+}
+
+const pgPort = await port();
+const dsn = (database, user) => "postgres://" + user + ":" + users[user] + "@127.0.0.1:" + pgPort + "/" + database;
+const pool = (database, user) => new pg.Pool({ connectionString: dsn(database, user), max: 4, connectionTimeoutMillis: 4000, ssl });
+
+async function withPool(database, user, action) {
+  const client = pool(database, user);
+  try {
+    return await action(client);
+  } finally {
+    await client.end();
+  }
+}
+
+function psql(database, user, args, input) {
+  const config = {
+    ...env, PGHOST: "127.0.0.1", PGPORT: String(pgPort), PGUSER: user, PGPASSWORD: users[user],
+    PGDATABASE: database, PGSSLMODE: ssl ? "verify-full" : "disable",
+    ...(ssl ? { PGSSLROOTCERT: env.REVENUE_PG_SSLROOTCERT } : {}),
+  };
+  return check(run(binary("psql"), ["-X", "-v", "ON_ERROR_STOP=1", ...args], { env: config, input }), "psql");
+}
+
+async function migrate(database) {
+  psql(database, "neuroseller_migrator", ["--single-transaction", "--file=-"],
+    "create schema if not exists extensions; revoke all on schema extensions from public; create extension if not exists pgcrypto schema extensions;\n");
+  const paths = (await readdir("supabase/sql")).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort();
+  for (const file of paths) {
+    const source = (await readFile(join("supabase/sql", file), "utf8")).replace(/^(?:begin|commit);\r?$/gmi, "");
+    psql(database, "neuroseller_migrator", ["--single-transaction", "--file=-"], source);
+  }
+  psql(database, "neuroseller_migrator", ["--single-transaction", "--file=-"],
+    "create table public.neuroseller_schema_migrations (version integer primary key);\ninsert into public.neuroseller_schema_migrations select generate_series(1,20);\n\\i postgres/neuroseller-acl.sql\n");
+}
+
+async function createTarget(app, recreate = false) {
+  const database = app + "_rehearsal";
+  const owner = app + "_migrator";
+  await withPool("postgres", "revenue_admin", async admin => {
+    if (recreate) await admin.query("drop database " + database);
+    await admin.query("create database " + database + " owner " + owner);
+    await admin.query("alter database " + database + " set timezone to 'UTC'");
+    await admin.query("revoke all on database " + database + " from public");
+  });
+  await withPool(database, owner, target => target.query("revoke all on schema public from public"));
+  return database;
+}
+
+function runCli(args, extra) {
+  return run(process.execPath, ["scripts/revenue-postgres.mjs", ...args], { env: { ...env, ...extra } });
+}
+
+function cli(args, extra, expected = 0) {
+  return check(runCli(args, extra), args[0], expected);
+}
+
+async function startRest() {
+  const restBin = process.env.REVENUE_POSTGREST_EXE;
+  if (!restBin) return null;
+  const restPort = await port();
+  const restLog = openSync(join(work, "postgrest.log"), "w");
+  try {
+    postgrest = spawn(restBin, [], {
+      env: {
+        ...env,
+        PATH: [process.env.REVENUE_PG_BIN, env.PATH || env.Path].filter(Boolean).join(process.platform === "win32" ? ";" : ":"),
+        PGRST_DB_URI: dsn("neuroseller", "neuroseller_app"), PGRST_DB_ANON_ROLE: "neuroseller_app", PGRST_JWT_SECRET: restJwtSecret,
+        ...(ssl ? { PGSSLMODE: "verify-full", PGSSLROOTCERT: env.REVENUE_PG_SSLROOTCERT } : {}),
+        PGRST_DB_SCHEMAS: "public", PGRST_DB_POOL: "3", PGRST_DB_CHANNEL_ENABLED: "false", PGRST_SERVER_HOST: "127.0.0.1", PGRST_SERVER_PORT: String(restPort),
+      },
+      stdio: ["ignore", restLog, restLog], windowsHide: true,
+    });
+    postgrest.on("error", error => console.error(error.message));
+  } finally {
+    closeSync(restLog);
+  }
+  const origin = "http://127.0.0.1:" + restPort;
+  for (let i = 0; i < 100; i++) {
+    if (postgrest.exitCode !== null) break;
+    try {
+      if ((await fetch(origin + "/leads?select=id&limit=1", { signal: AbortSignal.timeout(1000) })).ok) return origin;
+    } catch (error) {
+      if (!(error instanceof TypeError) && error.name !== "TimeoutError") throw error;
+    }
+    await delay(500);
+  }
+  throw new Error("Isolated PostgREST did not start");
+}
+
+async function aclChecks() {
+  for (const [database, user] of [
+    ["tg_secretary", "neuroseller_app"], ["tg_secretary", "neuroseller_migrator"], ["tg_secretary", "neuroseller_backup"],
+    ["tg_secretary", "traffic_app"], ["neuroseller", "tg_secretary_app"], ["neuroseller", "tg_secretary_migrator"],
+    ["neuroseller", "tg_secretary_backup"], ["postgres", "neuroseller_app"],
+  ]) {
+    await assert.rejects(withPool(database, user, db => db.query("select 1")), { code: "42501" });
+  }
+  await withPool("neuroseller", "neuroseller_app", async db => {
+    await assert.rejects(db.query("select * from public.threads_agent_charges"), { code: "42501" });
+    await assert.rejects(db.query("select public.traffic_stop_candidate_v1(null)"), { code: "42501" });
+    await assert.rejects(db.query("create table public.denied(id int)"), { code: "42501" });
+  });
+  await withPool("neuroseller", "neuroseller_backup", async db => {
+    assert.equal((await db.query("select count(*)::int as n from public.threads_agent_charges")).rows[0].n, 3);
+    await assert.rejects(db.query("delete from public.threads_agent_charges"), { code: "42501" });
+  });
+  console.log("PASS isolation and read-only backup role across both databases");
+}
+
+async function rehearse(records) {
+  const age = binary("age", process.env.REVENUE_AGE_BIN);
+  const keygen = binary("age-keygen", process.env.REVENUE_AGE_BIN);
+  const identity = join(work, "identity.txt");
+  const recipients = join(work, "recipients.txt");
+  const privateDir = join(work, "private");
+  await mkdir(privateDir);
+  check(run(keygen, ["--output", identity]), "age-keygen");
+  await writeFile(recipients, check(run(keygen, ["-y", identity]), "age-keygen public key"), { flag: "wx" });
+  check(run(age, ["--version"]), "age");
+  Object.assign(env, { REVENUE_AGE_IDENTITY: identity, REVENUE_AGE_RECIPIENTS: recipients });
+  const html = join(privateDir, "threads-agent.html");
+  const bytes = Buffer.from("<!doctype html><title>Synthetic receipt</title>\n");
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const htmlArchive = join(work, "paid-html.age");
+  await writeFile(html, bytes);
+  Object.assign(process.env, {
+    STORAGE_DRIVER: "postgres", POSTGRES_URL: dsn("neuroseller", "neuroseller_app"), POSTGRES_PRIVATE_ASSET_DIR: privateDir,
+  });
+  assert.deepEqual(await readVerifiedThreadsAgentAsset(sha), bytes);
+  await assert.rejects(readVerifiedThreadsAgentAsset("0".repeat(64)), /checksum mismatch/);
+  const oldCwd = process.cwd();
+  try {
+    process.chdir(work);
+    const exposed = join(work, "public", "..unexpected-child");
+    await mkdir(exposed, { recursive: true });
+    await writeFile(join(exposed, "threads-agent.html"), bytes);
+    process.env.POSTGRES_PRIVATE_ASSET_DIR = exposed;
+    await assert.rejects(readVerifiedThreadsAgentAsset(sha), /outside public/);
+  } finally {
+    process.chdir(oldCwd);
+    process.env.POSTGRES_PRIVATE_ASSET_DIR = privateDir;
+  }
+  cli(["backup-asset", htmlArchive, html, sha]);
+  await rm(html);
+  cli(["restore-asset", htmlArchive, html, sha]);
+  assert.deepEqual(await readVerifiedThreadsAgentAsset(sha), bytes);
+
+  const target = await createTarget("neuroseller");
+  await migrate(target);
+  const snapshot = join(work, "snapshot.age");
+  const source = { REVENUE_SOURCE_URL: dsn("neuroseller", "neuroseller_backup") };
+  await withPool("neuroseller", "neuroseller_migrator", async db => {
+    await db.query("create table public.unrecognized_source (id integer primary key); insert into public.unrecognized_source values (1)");
+    try {
+      const rejected = runCli(["export", snapshot], source);
+      check(rejected, "unrecognized source table export", 1);
+      assert.match(rejected.stderr, /Unrecognized public source tables: unrecognized_source/);
+      await assert.rejects(access(snapshot), { code: "ENOENT" });
+      await assert.rejects(access(snapshot + ".json"), { code: "ENOENT" });
+    } finally {
+      await db.query("drop table public.unrecognized_source");
+    }
+  });
+  console.log("PASS unrecognized public source table prevents export");
+  const exportManifest = JSON.parse(cli(["export", snapshot], source));
+  const config = { REVENUE_TARGET_URL: dsn(target, "neuroseller_migrator") };
+  const reconciliation = JSON.parse(cli(["import", snapshot], config));
+  assert.deepEqual(reconciliation, exportManifest);
+  cli(["import", snapshot], config, 1);
+  assert.deepEqual(JSON.parse(cli(["reconcile", snapshot], config)), exportManifest);
+  assert.deepEqual(Object.keys(exportManifest).length, 23);
+  assert.equal(exportManifest.threads_agent_charges.count, 3);
+  console.log("PASS encrypted data export, transactional import, repeat protection, and 23-table reconciliation");
+
+  const start = performance.now();
+  for (const app of ["neuroseller", "tg_secretary"]) {
+    const database = await createTarget(app, app === "neuroseller");
+    const archive = join(work, app + ".pgdump.age");
+    cli(["backup", archive, app], {
+      REVENUE_BACKUP_URL: dsn(app, app + "_backup"),
+      ...(app === "neuroseller" ? { REVENUE_ASSET_MANIFEST: htmlArchive + ".json" } : {}),
+    });
+    const targetConfig = { REVENUE_TARGET_URL: dsn(database, app + "_migrator") };
+    cli(["restore", archive, app], targetConfig);
+    await assert.rejects(withPool(database, app + "_app", db => db.query("select 1")), { code: "42501" });
+    if (app === "neuroseller") {
+      assert.deepEqual(JSON.parse(cli(["reconcile", snapshot], targetConfig)), exportManifest);
+      await withPool(database, app + "_migrator", async db => {
+        const { rows: [restored] } = await db.query(`
+          select l.telegram_user_id, j.status, j.notified_at,
+            (select count(*)::int from public.threads_agent_charges where refunded_at is not null) as refunds,
+            (select count(*)::int from pg_constraint where connamespace='public'::regnamespace and contype in ('f','p')) as keys
+          from public.leads l, public.broadcast_jobs j where l.id=$1 and j.id=$2
+        `, [records.lead.id, records.job.id]);
+        assert.equal(restored.telegram_user_id, String(records.lead.telegram_user_id));
+        assert.equal(restored.status, "completed");
+        assert.ok(restored.notified_at);
+        assert.equal(restored.refunds, 2);
+        assert.ok(restored.keys > 20);
+      });
+    } else {
+      await withPool(database, app + "_migrator", async db => {
+        assert.equal((await db.query("select subject from public.deletion_registry")).rows[0].subject, "synthetic");
+        assert.equal((await db.query("select version_num from public.alembic_version")).rows[0].version_num, "synthetic-v1");
+      });
+    }
+    await withPool("postgres", "revenue_admin", admin => admin.query("grant connect on database " + database + " to " + app + "_backup"));
+    await withPool(database, app + "_backup", async db => {
+      const table = app === "neuroseller" ? "threads_agent_charges" : "deletion_registry";
+      assert.equal((await db.query("select count(*)::int as n from public." + table)).rows[0].n, app === "neuroseller" ? 3 : 1);
+      await assert.rejects(db.query("delete from public." + table), { code: "42501" });
+    });
+  }
+  console.log("PASS encrypted pg_dump/restore for both databases, restored ACLs, paid HTML checksum, and reconciliation (" +
+    Math.round(performance.now() - start) + " ms for both synthetic backup/restore checks)");
+}
+
+try {
+  await writeFile(pw, users.revenue_admin + "\n", { flag: "wx", mode: 0o600 });
+  const initLog = openSync(join(work, "initdb.log"), "w");
+  try {
+    check(run(binary("initdb"), ["-D", cluster, "-U", "revenue_admin", "--pwfile=" + pw,
+      "--auth=scram-sha-256", "--encoding=UTF8", "--locale=C"], { stdio: ["ignore", initLog, initLog] }), "initdb");
+  } finally {
+    closeSync(initLog);
+    await rm(pw, { force: true });
+  }
+  if (process.env.REVENUE_OPENSSL_EXE) {
+    const certificate = join(cluster, "server.crt");
+    const key = join(cluster, "server.key");
+    check(run(process.env.REVENUE_OPENSSL_EXE, ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509",
+      "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+      "-keyout", key, "-out", certificate]), "openssl");
+    const pem = await readFile(certificate, "utf8");
+    ssl = { ca: pem, rejectUnauthorized: true };
+    process.env.POSTGRES_TLS_CA = pem;
+    env.REVENUE_PG_SSLROOTCERT = certificate;
+    await writeFile(join(cluster, "postgresql.auto.conf"), "ssl = on\n");
+    await writeFile(join(cluster, "pg_hba.conf"), "hostssl all all 127.0.0.1/32 scram-sha-256\n");
+  }
+  started = true;
+  check(run(binary("pg_ctl"), ["-D", cluster, "-l", log, "-o", "-h 127.0.0.1 -p " + pgPort,
+    "-w", "-t", "25", "start"], { stdio: "inherit" }), "pg_ctl start");
+  // Bootstrap SQL uses its session connection for database creation.
+  psql("postgres", "revenue_admin", ["-f", "postgres/bootstrap-roles.sql"]);
+  if (ssl) {
+    await withPool("neuroseller", "neuroseller_app", async db => {
+      assert.equal((await db.query("select ssl from pg_stat_ssl where pid=pg_backend_pid()")).rows[0].ssl, true);
+    });
+    const config = { connectionString: dsn("neuroseller", "neuroseller_app"), connectionTimeoutMillis: 3000 };
+    for (const tls of [false, { rejectUnauthorized: true }]) {
+      const insecure = new pg.Client({ ...config, ssl: tls });
+      try {
+        await assert.rejects(insecure.connect());
+      } finally {
+        await insecure.end();
+      }
+    }
+    console.log("PASS verified TLS, untrusted certificate and plaintext rejection");
+  }
+  await migrate("neuroseller");
+  await withPool("neuroseller", "neuroseller_migrator", db => db.query(`
+    insert into public.expert_profile (is_active,expert_name,welcome_message,gift_message,gift_url,first_qual_question)
+    values (true, 'Synthetic expert', 'Welcome', 'Gift', 'https://example.test/gift', 'Question?')
+  `));
+  await withPool("tg_secretary", "tg_secretary_migrator", db => db.query(`
+    create table public.alembic_version(version_num text primary key);
+    insert into public.alembic_version values ('synthetic-v1');
+    create table public.deletion_registry(id uuid primary key, subject text not null);
+    alter table public.deletion_registry enable row level security;
+    insert into public.deletion_registry values ('${randomUUID()}', 'synthetic');
+  `));
+  psql("tg_secretary", "tg_secretary_migrator", ["-f", "postgres/tg-secretary-acl.sql"]);
+  const origin = process.argv.includes("--without-postgrest") ? null : await startRest();
+  const records = await withPool("neuroseller", "neuroseller_app", db => checkAdapters(db, origin, restJwt));
+  await withPool("neuroseller", "traffic_app", checkTraffic);
+  await aclChecks();
+  if (process.env.REVENUE_VERIFY_NATIVE_ONLY === "1") {
+    console.log("SKIP encrypted migration and restore requested by REVENUE_VERIFY_NATIVE_ONLY");
+  } else {
+    await rehearse(records);
+  }
+  if (!origin) console.log("SKIP PostgREST parity without REVENUE_POSTGREST_EXE");
+  success = true;
+} finally {
+  if (postgrest && postgrest.exitCode === null) {
+    const exited = once(postgrest, "close");
+    postgrest.kill();
+    await exited;
+  }
+  if (started) {
+    const pid = await readFile(join(cluster, "postmaster.pid")).catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (pid) check(run(binary("pg_ctl"), ["-D", cluster, "-m", "fast", "-w", "-t", "90", "stop"]), "pg_ctl stop");
+  }
+  if (success) {
+    assert.equal(dirname(resolve(work)), root);
+    assert.ok(work.startsWith(join(root, "revenue-rehearsal-")));
+    await rm(work, { recursive: true, force: true });
+  } else {
+    console.error("Stopped disposable cluster retained for local diagnosis at " + work);
+  }
+}

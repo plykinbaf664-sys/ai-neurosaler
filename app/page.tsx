@@ -3,6 +3,13 @@ import { connection } from "next/server";
 import { getLocalStoreSummary } from "@/lib/storage";
 import { getAiStatus } from "@/lib/neiroclozer/ai-config";
 
+const storageModeLabel = {
+  supabase: "Supabase",
+  postgres: "PostgreSQL",
+  file: "Локальный JSON",
+  memory: "Память",
+};
+
 function StatusBadge({ ready, children }: { ready: boolean; children: React.ReactNode }) {
   return (
     <span
@@ -57,7 +64,7 @@ export default async function Home() {
           <article className="rounded-2xl border border-violet-400/20 bg-violet-400/[0.07] p-6">
             <p className="text-sm text-violet-200">Хранилище</p>
             <p className="mt-3 text-2xl font-semibold">
-              {store.mode === "supabase" ? "Supabase" : store.mode === "file" ? "Локальный JSON" : "Память"}
+              {storageModeLabel[store.mode]}
             </p>
             <p className="mt-2 text-sm leading-6 text-slate-400">
               {store.mode === "memory" ? "Данные живут до перезапуска процесса." : "Данные сохраняются между перезапусками."}

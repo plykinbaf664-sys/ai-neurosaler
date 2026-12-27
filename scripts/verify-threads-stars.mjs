@@ -9,7 +9,7 @@ const { PGlite } = await import(process.env.PGLITE_MODULE ? pathToFileURL(proces
 const db = new PGlite();
 const migrations = new URL("../supabase/sql/", import.meta.url);
 const filename = "threads-agent.html";
-const source = await readFile(new URL("../.private/threads-agent/" + filename, import.meta.url));
+const source = await readFile(process.env.THREADS_TEST_FIXTURE_PATH || new URL("../.private/threads-agent/" + filename, import.meta.url));
 const expectedSha = "a14e1712104e20ba02a6c709769193c36a97f022eb2a1a42b69f429ff53af43f";
 assert.equal(createHash("sha256").update(source).digest("hex"), expectedSha);
 

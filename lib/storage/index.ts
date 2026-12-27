@@ -1,5 +1,6 @@
 import "server-only";
 
+import { postgresStorageAdapter } from "@/lib/storage/postgres";
 import { localStorageAdapter } from "@/lib/storage/local";
 import { supabaseStorageAdapter } from "@/lib/storage/supabase";
 import type {
@@ -15,7 +16,8 @@ function getStorageAdapter(): StorageAdapter {
 
   if (driver === "local") return localStorageAdapter;
   if (driver === "supabase") return supabaseStorageAdapter;
-  throw new Error(`Unsupported STORAGE_DRIVER: ${driver}. Use local or supabase.`);
+  if (driver === "postgres") return postgresStorageAdapter;
+  throw new Error(`Unsupported STORAGE_DRIVER: ${driver}. Use local, supabase or postgres.`);
 }
 
 export const getAdminBroadcast: StorageAdapter["getAdminBroadcast"] = (...args) => getStorageAdapter().getAdminBroadcast(...args);

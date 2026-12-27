@@ -1,0 +1,33 @@
+# Stage 2.3 PostgreSQL operations
+
+The Compose definition in this directory uses PostgreSQL 17.12 and a persistent volume on an internal network. Use a Linux Docker host and provision protected files outside the repository. The `server-cert.pem` certificate must match the hostname in application and operator URLs. Keep the signing CA separate, and set `POSTGRES_TLS_CA` to the PEM content for a private CA. The database container does not publish a port. Verify the selected server version against both source systems before a production rollout.
+
+Set `REVENUE_SECRETS_DIR` to an absolute directory containing `POSTGRES_PASSWORD`, `NEUROSELLER_MIGRATOR_PASSWORD`, `NEUROSELLER_APP_PASSWORD`, `NEUROSELLER_BACKUP_PASSWORD`, `TRAFFIC_APP_PASSWORD`, `TG_SECRETARY_MIGRATOR_PASSWORD`, `TG_SECRETARY_APP_PASSWORD`, `TG_SECRETARY_BACKUP_PASSWORD`, `server-cert.pem` and `server-key.pem`. Use distinct credentials. Compose initializes fresh volumes only. Apply reviewed later migrations as each database's migrator. TG Secretary continues to own its Alembic schema and must apply [its ACL script](tg-secretary-acl.sql) after schema changes introducing RLS or after a restore. Its deletion registry and external-effect barrier remain part of its own process. Verify that barrier before granting its runtime role CONNECT to a restored database.
+
+- NeuroSeller uses `STORAGE_DRIVER=postgres`, `POSTGRES_URL` as `neuroseller_app`, and an absolute `POSTGRES_PRIVATE_ASSET_DIR` containing `threads-agent.html`. Use an OS-protected server-only directory outside the public web tree. The product checksum is pinned in the payment flow. Stage and verify the file before enabling sales. The legacy adapter remains selectable with `STORAGE_DRIVER=supabase`.
+- Trusted Traffic Hub code uses `TRAFFIC_POSTGRES_URL` as `traffic_app`. This role can read Traffic Hub tables and invoke its two entry functions. The application and backup principals have no cross-database CONNECT.
+- The application pool allows four connections per process, and the Traffic pool allows two. Connection acquisition and statement execution have separate limits. Review the runtime instance count and test the intended private network and TLS certificates before switching. Vercel Queues remains the queue transport.
+
+## Migration and recovery
+
+Run from the repository root using Node.js 24, PostgreSQL client tools matching the selected server version, and age. `REVENUE_PG_BIN` and `REVENUE_AGE_BIN` can point to directories containing the tools. Provide PostgreSQL URLs without query options using `REVENUE_SOURCE_URL`, `REVENUE_TARGET_URL`, or `REVENUE_BACKUP_URL` as appropriate. Set `REVENUE_PG_SSLROOTCERT` to the CA certificate file path for private TLS. Operators provide database credentials through their secret store. Set `REVENUE_AGE_RECIPIENTS` to a recipients file for export and backup, and `REVENUE_AGE_IDENTITY` to an identity file for import or restore. Keep ciphertext, manifests and decryption identities in separate access-controlled storage. Replicate the encrypted data and manifests off the database host.
+
+```text
+node scripts/revenue-postgres.mjs export <snapshot.age>
+node scripts/revenue-postgres.mjs import <snapshot.age>
+node scripts/revenue-postgres.mjs reconcile <snapshot.age>
+
+node scripts/revenue-postgres.mjs backup-asset <html.age> <private-html-path> <expected-sha256>
+node scripts/revenue-postgres.mjs restore-asset <html.age> <new-private-html-path> <expected-sha256>
+
+node scripts/revenue-postgres.mjs backup <database.age> <neuroseller|tg_secretary>
+node scripts/revenue-postgres.mjs restore <database.age> <neuroseller|tg_secretary>
+```
+
+The export takes a repeatable-read snapshot of the explicitly listed application tables. Before export, audit source access and migration history under separate authorization. The read-only source role must see the complete row set for every table, including RLS-protected tables. The snapshot format handles 001–019 or 001–020 and preserves UUIDs, exact bigint values, timestamp precision, and JSONB. It validates corresponding column types and hashes before committing. The importer requires a migrated database owned by its migrator with both runtime CONNECT grants revoked and active runtime clients disconnected. Only built-in seed tables may be populated. It replaces the target seed with source rows in the same transaction and refuses populated business tables. Reconcile reports counts and hashes of every table, and rejects any differing row set. Back up the prepared target before replacing seed data. An unrecognized public table or sequence aborts export. The native `neuroseller_schema_migrations` metadata table is excluded from the data snapshot and included in the full database backup.
+
+For backups, use the application's dedicated read-only role and temporarily mount the age recipients file. `pg_dump` uses a shared transaction snapshot and explicit RLS read policies. For NeuroSeller, set `REVENUE_ASSET_MANIFEST` to the JSON sidecar from the protected file backup so the database manifest records its cleartext checksum. Keep the HTML archive independently. Restore into an empty isolated database named `neuroseller_rehearsal` or `tg_secretary_rehearsal` with the respective migrator as owner and no runtime CONNECT. The full NeuroSeller backup includes pgcrypto and its private `extensions` schema. Restore authenticates the age stream, checks the ciphertext checksum, uses a single pg_restore transaction, sets object ownership via the migrator login, and reapplies native ACLs. Keep runtime CONNECT revoked while validating RLS, provider receipts, webhook and queue state, and files. Restore never starts consumers or runs TG Secretary's external-effect barrier. Follow the TG Secretary restore runbook before reenabling its access.
+
+## Local verification
+
+Run `node scripts/verify-revenue-postgres.mjs` with the PostgreSQL tools and age on PATH or under the tool directory variables. Set `REVENUE_POSTGREST_EXE` to the local PostgREST executable to run real HTTP parity for the same synthetic database. The rehearsal creates random credentials and a fresh authenticated loopback-only cluster under ignored `.data`, cleans it after success, and retains the stopped directory after failure for diagnosis. It exercises source export, target import, restore into empty databases and ledger/queue reconciliation without external callbacks. PostgreSQL clients and PostgREST must use the same major PostgreSQL protocol supported by the selected test server. The PGlite Stars/Tribute verifier accepts a local fixture through `THREADS_TEST_FIXTURE_PATH` and checks the pinned checksum before running.

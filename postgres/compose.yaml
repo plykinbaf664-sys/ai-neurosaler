@@ -1,0 +1,74 @@
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/bootstrap/entrypoint.sh"]
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/revenue-postgres/server-cert.pem
+      - -c
+      - ssl_key_file=/run/revenue-postgres/server-key.pem
+      - -c
+      - hba_file=/bootstrap/pg_hba.conf
+      - -c
+      - ident_file=/bootstrap/pg_ident.conf
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C --auth-host=scram-sha-256 --auth-local=peer"
+    healthcheck:
+      test: [CMD-SHELL, 'test "$(cat /proc/1/comm)" = postgres && gosu postgres psql -X -U postgres -d neuroseller -Atqc "select 1 from public.neuroseller_schema_migrations where version=20" | grep -qx 1']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [revenue_database]
+    volumes:
+      - data:/var/lib/postgresql/data
+      - .:/bootstrap:ro
+      - ../supabase/sql:/migrations:ro
+      - ./init.sh:/docker-entrypoint-initdb.d/10-revenue.sh:ro
+    tmpfs:
+      - /run/revenue-postgres
+    secrets:
+      - POSTGRES_PASSWORD
+      - NEUROSELLER_MIGRATOR_PASSWORD
+      - NEUROSELLER_APP_PASSWORD
+      - NEUROSELLER_BACKUP_PASSWORD
+      - TRAFFIC_APP_PASSWORD
+      - TG_SECRETARY_MIGRATOR_PASSWORD
+      - TG_SECRETARY_APP_PASSWORD
+      - TG_SECRETARY_BACKUP_PASSWORD
+      - server-cert.pem
+      - server-key.pem
+
+volumes:
+  data:
+
+networks:
+  revenue_database:
+    internal: true
+
+secrets:
+  POSTGRES_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/POSTGRES_PASSWORD
+  NEUROSELLER_MIGRATOR_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/NEUROSELLER_MIGRATOR_PASSWORD
+  NEUROSELLER_APP_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/NEUROSELLER_APP_PASSWORD
+  NEUROSELLER_BACKUP_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/NEUROSELLER_BACKUP_PASSWORD
+  TRAFFIC_APP_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/TRAFFIC_APP_PASSWORD
+  TG_SECRETARY_MIGRATOR_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/TG_SECRETARY_MIGRATOR_PASSWORD
+  TG_SECRETARY_APP_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/TG_SECRETARY_APP_PASSWORD
+  TG_SECRETARY_BACKUP_PASSWORD:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/TG_SECRETARY_BACKUP_PASSWORD
+  server-cert.pem:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/server-cert.pem
+  server-key.pem:
+    file: ${REVENUE_SECRETS_DIR:?Set REVENUE_SECRETS_DIR}/server-key.pem

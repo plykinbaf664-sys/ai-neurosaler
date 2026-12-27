@@ -155,8 +155,8 @@ export type RuntimeSettings = {
 };
 
 export type StorageSummary = {
-  driver: "local" | "supabase";
-  mode: "file" | "memory" | "supabase";
+  driver: "local" | "supabase" | "postgres";
+  mode: "file" | "memory" | "supabase" | "postgres";
   file: string | null;
   expert: string | null;
   giftReady: boolean;
