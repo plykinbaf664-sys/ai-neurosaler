@@ -1,4 +1,4 @@
-import { parseTrafficEvent } from "./types";
+import { parseTrafficEvent } from "@/lib/traffic-hub/types";
 export interface IngestResult { candidateId: string; replayed: boolean }
 export async function ingestTrafficEvent(input: unknown, rpc: (event: ReturnType<typeof parseTrafficEvent>) => Promise<unknown>): Promise<IngestResult> {
  const event = parseTrafficEvent(input);
