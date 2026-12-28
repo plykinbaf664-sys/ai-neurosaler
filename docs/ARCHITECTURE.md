@@ -247,3 +247,11 @@ Avoid:
 - parallel modules that duplicate an existing domain without a concrete reason.
 
 These are architectural directions, not reasons to refactor unrelated working code.
+
+## Stage 3 Traffic Hub operations
+
+Next.js serves authenticated observation and operator endpoints under `/api/traffic/v1`. The native Traffic Hub pool calls migration 021 routines through the separate `traffic_app` role. Sources bind credentials to their actor, source and verified-platform capabilities. The observation channel and evidence-derived business direction are separate fields.
+
+Event intake atomically stores evidence, source/verified identities, exception records and qualification jobs. The opt-in cron worker locks one candidate row before updating a job. A separate read scope sees queue health, exceptions and candidate proposals. Operator commands use an independent scope and durable receipt, and record owner, pause, opt-out and confirmed internal preparation. Existing NeuroSeller storage and migration 020 behavior are retained for their historical scope. CRM and outreach remain integration contracts.
+
+See [the Traffic Hub v1 contract](TRAFFIC_HUB.md) for request examples, evidence rules, credentials and recovery.

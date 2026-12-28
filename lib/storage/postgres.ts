@@ -76,14 +76,19 @@ function decode<T>(json: string | null): T {
 const jsonFields = new Set(["metadata", "ai_map", "material_feedback", "selected_categories", "opened_topics", "completed_topics", "recommended_material_ids"]);
 const jsonArguments = new Set(["p_patch", "p_receipts", "p_state", "p_metadata", "p"]);
 
+const trafficRpcs = [
+  "traffic_ingest_v1", "traffic_stop_candidate_v1", "traffic_receive_observations",
+  "traffic_read_operations", "traffic_operate", "traffic_process_observation",
+] as const;
+
 // A PostgreSQL statement runs atomically. SQLSTATE reaches callers unchanged.
 export async function callPostgresRpc<T>(
   pool: Pool,
-  name: RpcName | "traffic_ingest_v1" | "traffic_stop_candidate_v1",
+  name: RpcName | typeof trafficRpcs[number],
   args: Record<string, unknown>,
   timeout?: number,
 ) {
-  if (!(rpcNames as readonly string[]).includes(name) && name !== "traffic_ingest_v1" && name !== "traffic_stop_candidate_v1") {
+  if (!(rpcNames as readonly string[]).includes(name) && !(trafficRpcs as readonly string[]).includes(name)) {
     throw new Error("Unknown PostgreSQL function");
   }
   const entries = Object.entries(args).filter(([, value]) => value !== undefined);

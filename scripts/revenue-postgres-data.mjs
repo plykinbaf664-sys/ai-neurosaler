@@ -7,10 +7,12 @@ export const tables = [
   "runtime_settings", "telegram_visual_assets", "broadcast_jobs", "broadcast_recipients",
   "telegram_delivery_blocks", "threads_agent_invoices", "threads_agent_checkout_preferences",
   "threads_agent_charges", "traffic_candidates", "traffic_identities", "traffic_events", "traffic_jobs",
+  "traffic_credentials", "traffic_observations", "traffic_subject_keys", "traffic_exceptions",
+  "traffic_qualifications", "traffic_commands", "traffic_preparations",
 ];
 
 const seeds = new Set(["expert_profile", "expert_offers", "expert_faq", "expert_objections", "library_materials", "runtime_settings"]);
-const trafficStart = tables.indexOf("traffic_candidates");
+const inventorySizes = [tables.indexOf("traffic_candidates"), tables.indexOf("traffic_credentials"), tables.length];
 const pageSize = 200;
 const tableName = name => "public." + name;
 
@@ -83,22 +85,27 @@ async function transaction(client, options, action) {
   }
 }
 
+async function tableInventory(client) {
+  const { rows } = await client.query(`
+    select c.relname as tablename from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p', 'f')
+  `);
+  const names = new Set(rows.map(row => row.tablename));
+  names.delete("neuroseller_schema_migrations");
+  const unknownTables = [...names].filter(name => !tables.includes(name)).sort();
+  if (unknownTables.length) {
+    throw new Error("Unrecognized public source tables: " + unknownTables.join(", "));
+  }
+  const snapshotTables = tables.slice(0, names.size);
+  if (!inventorySizes.includes(snapshotTables.length) || !snapshotTables.every(name => names.has(name))) {
+    throw new Error("Source schema does not match the NeuroSeller table allowlist");
+  }
+  return snapshotTables;
+}
+
 export async function exportData(client, write) {
   return transaction(client, "isolation level repeatable read read only", async () => {
-    const { rows } = await client.query(`
-      select c.relname as tablename from pg_class c join pg_namespace n on n.oid = c.relnamespace
-      where n.nspname = 'public' and c.relkind in ('r', 'p', 'f')
-    `);
-    const names = new Set(rows.map(row => row.tablename));
-    names.delete("neuroseller_schema_migrations");
-    const unknownTables = [...names].filter(name => !tables.includes(name)).sort();
-    if (unknownTables.length) {
-      throw new Error("Unrecognized public source tables: " + unknownTables.join(", "));
-    }
-    const snapshotTables = names.has("traffic_candidates") ? tables : tables.slice(0, trafficStart);
-    if (tables.some(name => names.has(name) !== snapshotTables.includes(name))) {
-      throw new Error("Source schema does not match the NeuroSeller table allowlist");
-    }
+    const snapshotTables = await tableInventory(client);
     const { rows: [sequences] } = await client.query("select exists (select from pg_sequences where schemaname = 'public') as present");
     if (sequences.present) throw new Error("Source contains sequences that require a migration inventory update");
     const manifest = {};
@@ -113,8 +120,8 @@ export async function exportData(client, write) {
   });
 }
 
-async function assertSeedOnly(client) {
-  for (const name of tables) {
+async function assertSeedOnly(client, targetTables) {
+  for (const name of targetTables) {
     if (seeds.has(name)) continue;
     const { rows: [status] } = await client.query("select exists (select from " + tableName(name) + ") as populated");
     if (status.populated) throw new Error("Import target already contains business data in " + name);
@@ -135,16 +142,18 @@ export async function consumeData(client, stream, restoring, confirmStream) {
       const header = JSON.parse(await next());
       const snapshotTables = header.tables;
       if (header.version !== 1 || !Array.isArray(snapshotTables) ||
-        ![trafficStart, tables.length].includes(snapshotTables.length) ||
+        !inventorySizes.includes(snapshotTables.length) ||
         !snapshotTables.every((name, index) => name === tables[index])) {
         throw new Error("Unexpected snapshot inventory");
       }
+      const targetTables = await tableInventory(client);
+      if (snapshotTables.length > targetTables.length) throw new Error("Target schema predates the snapshot inventory");
       if (restoring) {
         await assertOffline(client, "neuroseller");
-        await client.query("lock table " + tables.map(tableName).join(", ") + " in access exclusive mode");
-        await assertSeedOnly(client);
+        await client.query("lock table " + targetTables.map(tableName).join(", ") + " in access exclusive mode");
+        await assertSeedOnly(client, targetTables);
         // Keep the native schema, replace the seed from the complete source snapshot, and preserve the source UUIDs.
-        await client.query("truncate " + tables.map(tableName).join(", "));
+        await client.query("truncate " + targetTables.map(tableName).join(", "));
       }
       const manifest = {};
       for (const name of snapshotTables) {
@@ -182,7 +191,7 @@ export async function consumeData(client, stream, restoring, confirmStream) {
           }
         }
       }
-      for (const name of tables.slice(snapshotTables.length)) {
+      for (const name of targetTables.slice(snapshotTables.length)) {
         manifest[name] = await readTable(client, name);
         if (manifest[name].count !== 0) throw new Error("Target has rows absent from this snapshot in " + name);
       }

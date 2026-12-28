@@ -23,7 +23,7 @@ done
 psql_owner --single-transaction --file=- <<'SQL'
 set role neuroseller_migrator;
 create table public.neuroseller_schema_migrations (version integer primary key);
-insert into public.neuroseller_schema_migrations select generate_series(1,20);
+insert into public.neuroseller_schema_migrations select generate_series(1,21);
 \i /bootstrap/neuroseller-acl.sql
 SQL
 

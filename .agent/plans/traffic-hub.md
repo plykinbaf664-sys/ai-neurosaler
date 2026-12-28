@@ -96,3 +96,13 @@
 - Compose 2.40.3 прошёл `config --format json`. Движок Docker в локальной среде недоступен. Сценарии Broadcast, Journey и Stars/Tribute на PGlite, 189 тестов Node, ESLint, TypeScript и сборка Next.js прошли. Предупреждения линтера относятся к двум игнорируемым диагностическим скриптам. Сборка сообщила о локальном регионе QueueClient.
 
 Независимый Supervisor подтвердил PASS после исправления подписи хранилища и отказа экспорта при неизвестной таблице. Команды и измерения зафиксированы в [журнале разработки](../implementation-plan.md).
+
+## Stage 3 authenticated traffic and automatic qualification
+
+- The goal is for two independent authorized sources to submit single observations or batches, with durable receipts and automated qualification in PostgreSQL.
+- Preserve migration 020. Migration 021 extends the existing candidate/event/job flow with credential scopes, identity provenance, qualification, exceptions and operator preparation audit. Source-local IDs never imply global identity. An existing 020 ID requires exception review if it overlaps a newly verified claim.
+- The worker uses a candidate lock and one transaction per job. Retries record attempt counts and exhausted work surfaces in the secured digest. All output preparation remains internal. The native ACL and recovery inventory include migration 021. The runtime worker requires explicit configuration; the checked-in Vercel schedule runs daily.
+- Verify the actual Next.js handlers and scoped credentials through the isolated native rehearsal. Include both sources, verified links and contested identities, legacy overlap, ingestion/replay and operation races, rollback/retry, automatic proposals, opt-out, disabled outbound and encrypted backup/restore.
+- The [Traffic Hub v1 contract](../../docs/TRAFFIC_HUB.md) specifies the observation schema, credential and bootstrap requirements, worker and operator commands. Stage 3 does not authorize rollout, lead outreach, or access to production.
+
+Независимая проверка этапа 3 — PASS. После первой проверки разделены ключи старых и новых событий и введена блокировка подготовки при необработанных доказательствах. Повторный прогон подтвердил сохранность обеих историй, восстановление готовности после чистого сигнала и удержание противоречивого случая. Команды и результаты приведены в [журнале разработки](../implementation-plan.md).

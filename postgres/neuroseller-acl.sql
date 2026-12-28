@@ -32,6 +32,15 @@ grant execute on function public.mark_broadcast_notified(uuid), public.fail_broa
 
 grant select on public.traffic_candidates, public.traffic_identities, public.traffic_events, public.traffic_jobs to traffic_app;
 grant execute on function public.traffic_ingest_v1(jsonb), public.traffic_stop_candidate_v1(uuid) to traffic_app;
+do $$
+begin
+  -- Migration 020 logical archives can still be restored before 021 is applied.
+  if to_regclass('public.traffic_observations') is not null then
+    grant execute on function public.traffic_receive_observations(text,jsonb), public.traffic_process_observation(),
+      public.traffic_read_operations(text,uuid), public.traffic_operate(text,jsonb) to traffic_app;
+  end if;
+end;
+$$;
 
 drop policy if exists native_app_assets on public.telegram_visual_assets;
 create policy native_app_assets on public.telegram_visual_assets to neuroseller_app using (true) with check (true);
@@ -42,7 +51,18 @@ declare table_name text;
 begin
   foreach table_name in array array['traffic_candidates','traffic_identities','traffic_events','traffic_jobs'] loop
     execute format('drop policy if exists native_traffic_read on public.%I', table_name);
-    execute format('create policy native_traffic_read on public.%I for select to traffic_app using (true)', table_name);
+    if to_regclass('public.traffic_observations') is null or table_name = 'traffic_identities' then
+      execute format('create policy native_traffic_read on public.%I for select to traffic_app using (true)', table_name);
+    elsif table_name = 'traffic_candidates' then
+      create policy native_traffic_read on public.traffic_candidates for select to traffic_app using (
+        exists (select from public.traffic_identities i where i.candidate_id = traffic_candidates.id)
+      );
+    else
+      execute format(
+        'create policy native_traffic_read on public.%I for select to traffic_app using (left(adapter, 1) <> chr(31))',
+        table_name
+      );
+    end if;
   end loop;
 end;
 $$;

@@ -18,3 +18,26 @@ export function ingestPostgresTrafficEvent(input: unknown) {
 export function stopPostgresTrafficCandidate(candidateId: string) {
   return callPostgresRpc<boolean>(getTrafficPool(), "traffic_stop_candidate_v1", { p_candidate_id: candidateId });
 }
+
+export interface TrafficReceipt {
+  eventId: string;
+  status: "accepted" | "exception" | "suppressed" | "conflict";
+  replayed?: boolean;
+  reason?: string;
+}
+
+export function receiveTrafficObservations(digest: string, events: unknown[]) {
+  return callPostgresRpc<TrafficReceipt[]>(getTrafficPool(), "traffic_receive_observations", { p_digest: digest, p: events });
+}
+
+export function readTrafficOperations(digest: string, candidateId?: string) {
+  return callPostgresRpc<object | null>(getTrafficPool(), "traffic_read_operations", { p_digest: digest, p_candidate: candidateId });
+}
+
+export function operateTraffic(digest: string, command: object) {
+  return callPostgresRpc<{ status: string }>(getTrafficPool(), "traffic_operate", { p_digest: digest, p: command });
+}
+
+export function processTrafficObservation() {
+  return callPostgresRpc<"done" | "blocked" | "retry" | "failed" | "idle" | "skipped">(getTrafficPool(), "traffic_process_observation", {});
+}
