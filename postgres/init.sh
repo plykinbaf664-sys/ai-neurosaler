@@ -15,7 +15,7 @@ psql_owner() {
 for migration in /migrations/[0-9][0-9][0-9]_*.sql; do
   {
     printf 'set role neuroseller_migrator;\n'
-    # The two historical wrappers are applied inside the transaction owned by this runner.
+    # Migration transaction wrappers are applied inside the transaction owned by this runner.
     sed -e 's/\r$//' -e '/^begin;$/d' -e '/^commit;$/d' "$migration"
     printf '\n'
   } | psql_owner --single-transaction --file=-
@@ -23,7 +23,7 @@ done
 psql_owner --single-transaction --file=- <<'SQL'
 set role neuroseller_migrator;
 create table public.neuroseller_schema_migrations (version integer primary key);
-insert into public.neuroseller_schema_migrations select generate_series(1,21);
+insert into public.neuroseller_schema_migrations select generate_series(1,22);
 \i /bootstrap/neuroseller-acl.sql
 SQL
 

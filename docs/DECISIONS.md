@@ -255,3 +255,13 @@ Server-side Mini App identity-sensitive operations validate signed Telegram `ini
 ### Why
 
 Client-provided identifiers alone are not authoritative.
+
+---
+
+## Decision — One coordination boundary for existing sales agents
+
+Revenue OS keeps conversation ownership and structured interaction facts in PostgreSQL. It links to the existing NeuroSeller CRM and active offers using stable identifiers. Offer copy and price stay in the existing catalogue. Traffic Hub remains authoritative for source attribution and verification. Business Tracker can consume aggregate state without copying client records.
+
+Agent identity comes from separately provisioned connector credentials. Only a trusted incoming connector or owner can record an opt-out. Reactivation preparation requires explicit permission, mature inactivity and a current assignment. A newer inbound event invalidates an outgoing proposal and a revision check rejects concurrent stale actions. Owner control and opt-out outlast automatic ownership changes.
+
+Dot integration uses the existing agent through approved tools. The first path is the local HTTP client on an explicitly connected computer. Telegram session automation can only enforce the shared send decision once both actual transports honor it. Sending, account activation and production data access require separate verification.

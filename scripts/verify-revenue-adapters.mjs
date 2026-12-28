@@ -93,9 +93,12 @@ export async function checkAdapters(pool, origin, jwt) {
     const queued = await direct.enqueueBroadcast(job.id, preview.revision, []);
     assert.equal(queued.total, 1);
     await direct.failBroadcast(job.id, "synthetic-pause");
-    assert.equal((await direct.resumeBroadcast(job.id)).status, "pending");
+    const resumed = await direct.resumeBroadcast(job.id);
+    assert.equal(resumed.status, "pending");
+    // PostgreSQL records microseconds and JavaScript timestamps are rounded down to milliseconds.
+    const claimAt = new Date(Date.parse(resumed.next_attempt_at) + 1).toISOString();
     const claims = await Promise.all([
-      direct.claimBroadcastBatch("worker-1", time(), job.id), writer.claimBroadcastBatch("worker-2", time(), job.id),
+      direct.claimBroadcastBatch("worker-1", claimAt, job.id), writer.claimBroadcastBatch("worker-2", claimAt, job.id),
     ]);
     assert.equal(claims.filter(Boolean).length, 1);
     const token = claims[0] ? "worker-1" : "worker-2";

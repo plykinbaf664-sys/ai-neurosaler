@@ -13,6 +13,7 @@ import pg from "pg";
 const { readVerifiedThreadsAgentAsset } = await import("../lib/storage/commerce.ts");
 import { checkAdapters, checkTraffic } from "./verify-revenue-adapters.mjs";
 import { checkTrafficOperations } from "./verify-traffic-hub-operations.mjs";
+import { checkRevenueEngagement } from "./verify-revenue-engagement.mjs";
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   !/^(?:PG[A-Z_]+|REVENUE_(?:SOURCE|TARGET|BACKUP)_URL|POSTGRES_(?:URL|TLS_CA)|SUPABASE_(?:URL|SERVICE_ROLE_KEY))$/i.test(name)));
@@ -92,7 +93,7 @@ function psql(database, user, args, input) {
   return check(run(binary("psql"), ["-X", "-v", "ON_ERROR_STOP=1", ...args], { env: config, input }), "psql");
 }
 
-async function migrate(database, through = 21) {
+async function migrate(database, through = 22) {
   psql(database, "neuroseller_migrator", ["--single-transaction", "--file=-"],
     "create schema if not exists extensions; revoke all on schema extensions from public; create extension if not exists pgcrypto schema extensions;\n");
   const paths = (await readdir("supabase/sql")).filter(name => /^\d{3}_.*\.sql$/.test(name) && Number(name.slice(0, 3)) <= through).sort();
@@ -170,11 +171,15 @@ async function aclChecks() {
     await assert.rejects(db.query("select * from public.threads_agent_charges"), { code: "42501" });
     await assert.rejects(db.query("select public.traffic_stop_candidate_v1(null)"), { code: "42501" });
     await assert.rejects(db.query("select public.traffic_receive_observations(null,null)"), { code: "42501" });
+    await assert.rejects(db.query("select public.engagement_read(null,null)"), { code: "42501" });
+    await assert.rejects(db.query("select * from public.engagement_cases"), { code: "42501" });
     await assert.rejects(db.query("create table public.denied(id int)"), { code: "42501" });
   });
   await withPool("neuroseller", "neuroseller_backup", async db => {
     assert.equal((await db.query("select count(*)::int as n from public.threads_agent_charges")).rows[0].n, 3);
     await assert.rejects(db.query("delete from public.threads_agent_charges"), { code: "42501" });
+    assert.ok((await db.query("select count(*)::int as n from public.engagement_journal")).rows[0].n > 0);
+    await assert.rejects(db.query("delete from public.engagement_cases"), { code: "42501" });
   });
   console.log("PASS isolation and read-only backup role across both databases");
 }
@@ -240,37 +245,49 @@ async function rehearse(records) {
   assert.deepEqual(reconciliation, exportManifest);
   cli(["import", snapshot], config, 1);
   assert.deepEqual(JSON.parse(cli(["reconcile", snapshot], config)), exportManifest);
-  assert.deepEqual(Object.keys(exportManifest).length, 30);
+  assert.equal(Object.keys(exportManifest).length, 32);
   assert.equal(exportManifest.threads_agent_charges.count, 3);
   for (const table of ["traffic_credentials", "traffic_observations", "traffic_subject_keys", "traffic_exceptions",
-    "traffic_qualifications", "traffic_commands", "traffic_preparations"]) {
+    "traffic_qualifications", "traffic_commands", "traffic_preparations", "engagement_cases", "engagement_journal"]) {
     assert.ok(exportManifest[table].count > 0, table + " has data covered by reconciliation");
   }
-  console.log("PASS encrypted data export, transactional import, repeat protection, and 30-table reconciliation");
+  console.log("PASS encrypted data export, transactional import, repeat protection, and 32-table reconciliation");
 
-  await createTarget("neuroseller", true);
-  await migrate(target, 20);
-  await withPool(target, "neuroseller_migrator", db => db.query("select public.traffic_ingest_v1($1)", [{
-    schemaVersion: 1, adapter: "observations:alpha", eventId: "legacy-snapshot-namespace",
-    identity: { platform: "telegram", externalId: "synthetic-snapshot-namespace" },
-    source: "legacy-snapshot", direction: "education", observedAt: "2026-12-20T10:20:30.000Z",
-    evidenceUrl: "https://example.test/legacy-snapshot",
-  }]));
-  const legacyArchive = join(work, "migration-020.age");
-  const legacyManifest = JSON.parse(cli(["export", legacyArchive], {
-    REVENUE_SOURCE_URL: dsn(target, "neuroseller_migrator"),
-  }));
-  assert.equal(Object.keys(legacyManifest).length, 23);
-  assert.match(cli(["import", snapshot], config, 1), /^$/);
-  assert.deepEqual(JSON.parse(cli(["reconcile", legacyArchive], config)), legacyManifest);
-  await createTarget("neuroseller", true);
-  await migrate(target);
-  const legacyRestore = JSON.parse(cli(["import", legacyArchive], config));
-  for (const name of Object.keys(legacyManifest)) assert.deepEqual(legacyRestore[name], legacyManifest[name]);
-  assert.equal(legacyRestore.traffic_credentials.count, 0);
-  assert.equal(legacyRestore.traffic_events.count, 1);
-  assert.deepEqual(JSON.parse(cli(["reconcile", legacyArchive], config)), legacyRestore);
-  console.log("PASS migration 020 snapshot on its original schema and import into 021; newer snapshot rejected by legacy target");
+
+  for (const [version, tableCount] of [[19, 19], [20, 23], [21, 30]]) {
+    await createTarget("neuroseller", true);
+    await migrate(target, version);
+    if (version >= 20) {
+      await withPool(target, "neuroseller_migrator", db => db.query("select public.traffic_ingest_v1($1)", [{
+        schemaVersion: 1, adapter: "observations:alpha", eventId: "legacy-snapshot-namespace",
+        identity: { platform: "telegram", externalId: "synthetic-snapshot-namespace" },
+        source: "legacy-snapshot", direction: "education", observedAt: "2026-12-20T10:20:30.000Z",
+        evidenceUrl: "https://example.test/legacy-snapshot",
+      }]));
+    }
+    if (version === 21) {
+      await withPool(target, "neuroseller_migrator", db => db.query(`
+        insert into public.traffic_credentials(token_digest,actor,scope) values ($1,'legacy-operator','operate')
+      `, [randomBytes(32)]));
+    }
+    const archive = join(work, "migration-" + version + ".age");
+    const manifest = JSON.parse(cli(["export", archive], {
+      REVENUE_SOURCE_URL: dsn(target, "neuroseller_migrator"),
+    }));
+    assert.equal(Object.keys(manifest).length, tableCount);
+    assert.match(cli(["import", snapshot], config, 1), /^$/);
+    assert.deepEqual(JSON.parse(cli(["reconcile", archive], config)), manifest);
+    await createTarget("neuroseller", true);
+    await migrate(target);
+    const restored = JSON.parse(cli(["import", archive], config));
+    for (const name of Object.keys(manifest)) assert.deepEqual(restored[name], manifest[name]);
+    assert.equal(restored.engagement_cases.count, 0);
+    assert.equal(restored.engagement_journal.count, 0);
+    assert.equal(restored.traffic_credentials.count, version === 21 ? 1 : 0);
+    assert.equal(restored.traffic_events.count, version >= 20 ? 1 : 0);
+    assert.deepEqual(JSON.parse(cli(["reconcile", archive], config)), restored);
+  }
+  console.log("PASS migration 019, 020 and 021 snapshots on original schemas and imports into 022");
 
   const start = performance.now();
   for (const app of ["neuroseller", "tg_secretary"]) {
@@ -376,6 +393,8 @@ try {
   await withPool("neuroseller", "traffic_app", checkTraffic);
   await withPool("neuroseller", "neuroseller_migrator", owner =>
     withPool("neuroseller", "traffic_app", traffic => checkTrafficOperations(owner, traffic, dsn("neuroseller", "traffic_app"))));
+  await withPool("neuroseller", "neuroseller_migrator", owner =>
+    withPool("neuroseller", "traffic_app", traffic => checkRevenueEngagement(owner, traffic, dsn("neuroseller", "traffic_app"))));
   await aclChecks();
   if (process.env.REVENUE_VERIFY_NATIVE_ONLY === "1") {
     console.log("SKIP encrypted migration and restore requested by REVENUE_VERIFY_NATIVE_ONLY");

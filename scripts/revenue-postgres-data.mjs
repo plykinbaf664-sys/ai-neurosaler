@@ -9,10 +9,14 @@ export const tables = [
   "threads_agent_charges", "traffic_candidates", "traffic_identities", "traffic_events", "traffic_jobs",
   "traffic_credentials", "traffic_observations", "traffic_subject_keys", "traffic_exceptions",
   "traffic_qualifications", "traffic_commands", "traffic_preparations",
+  "engagement_cases", "engagement_journal",
 ];
 
 const seeds = new Set(["expert_profile", "expert_offers", "expert_faq", "expert_objections", "library_materials", "runtime_settings"]);
-const inventorySizes = [tables.indexOf("traffic_candidates"), tables.indexOf("traffic_credentials"), tables.length];
+const inventorySizes = [
+  tables.indexOf("traffic_candidates"), tables.indexOf("traffic_credentials"),
+  tables.indexOf("engagement_cases"), tables.length,
+];
 const pageSize = 200;
 const tableName = name => "public." + name;
 

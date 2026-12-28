@@ -79,6 +79,7 @@ const jsonArguments = new Set(["p_patch", "p_receipts", "p_state", "p_metadata",
 const trafficRpcs = [
   "traffic_ingest_v1", "traffic_stop_candidate_v1", "traffic_receive_observations",
   "traffic_read_operations", "traffic_operate", "traffic_process_observation",
+  "engagement_read", "engagement_operate",
 ] as const;
 
 // A PostgreSQL statement runs atomically. SQLSTATE reaches callers unchanged.

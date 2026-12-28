@@ -30,14 +30,20 @@ grant execute on function public.mark_broadcast_notified(uuid), public.fail_broa
   public.threads_agent_commerce(text,text,bigint,uuid,integer,text,text,text,uuid,uuid,boolean,text,text,bigint,bigint,bigint,text)
   to neuroseller_app;
 
-grant select on public.traffic_candidates, public.traffic_identities, public.traffic_events, public.traffic_jobs to traffic_app;
-grant execute on function public.traffic_ingest_v1(jsonb), public.traffic_stop_candidate_v1(uuid) to traffic_app;
 do $$
 begin
-  -- Migration 020 logical archives can still be restored before 021 is applied.
+  -- Historical logical archives can be restored on their original schema.
+  if to_regclass('public.traffic_candidates') is not null then
+    grant select on public.traffic_candidates, public.traffic_identities, public.traffic_events, public.traffic_jobs to traffic_app;
+    grant execute on function public.traffic_ingest_v1(jsonb), public.traffic_stop_candidate_v1(uuid) to traffic_app;
+  end if;
   if to_regclass('public.traffic_observations') is not null then
     grant execute on function public.traffic_receive_observations(text,jsonb), public.traffic_process_observation(),
       public.traffic_read_operations(text,uuid), public.traffic_operate(text,jsonb) to traffic_app;
+  end if;
+  if to_regclass('public.engagement_cases') is not null then
+    grant execute on function public.engagement_read(text,text,text),
+      public.engagement_operate(text,jsonb) to traffic_app;
   end if;
 end;
 $$;
@@ -49,6 +55,7 @@ create policy native_app_broadcast_read on public.broadcast_jobs for select to n
 do $$
 declare table_name text;
 begin
+  if to_regclass('public.traffic_candidates') is null then return; end if;
   foreach table_name in array array['traffic_candidates','traffic_identities','traffic_events','traffic_jobs'] loop
     execute format('drop policy if exists native_traffic_read on public.%I', table_name);
     if to_regclass('public.traffic_observations') is null or table_name = 'traffic_identities' then

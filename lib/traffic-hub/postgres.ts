@@ -41,3 +41,15 @@ export function operateTraffic(digest: string, command: object) {
 export function processTrafficObservation() {
   return callPostgresRpc<"done" | "blocked" | "retry" | "failed" | "idle" | "skipped">(getTrafficPool(), "traffic_process_observation", {});
 }
+
+export function readEngagement(digest: string, view: string, telegramId?: string) {
+  return callPostgresRpc<object | null>(getTrafficPool(), "engagement_read", {
+    p_digest: digest, p_view: view, p_telegram_id: telegramId,
+  });
+}
+
+export function operateEngagement(digest: string, command: Record<string, unknown>) {
+  return callPostgresRpc<{ status: string; revision?: number }>(getTrafficPool(), "engagement_operate", {
+    p_digest: digest, p: command,
+  });
+}

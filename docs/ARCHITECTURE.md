@@ -255,3 +255,9 @@ Next.js serves authenticated observation and operator endpoints under `/api/traf
 Event intake atomically stores evidence, source/verified identities, exception records and qualification jobs. The opt-in cron worker locks one candidate row before updating a job. A separate read scope sees queue health, exceptions and candidate proposals. Operator commands use an independent scope and durable receipt, and record owner, pause, opt-out and confirmed internal preparation. Existing NeuroSeller storage and migration 020 behavior are retained for their historical scope. CRM and outreach remain integration contracts.
 
 See [the Traffic Hub v1 contract](TRAFFIC_HUB.md) for request examples, evidence rules, credentials and recovery.
+
+## Stage 4 Coordination between agents
+
+The existing Next.js process hosts the shared engagement API. Migration 022 tracks the current communication owner, qualification, consent, next action, and a bounded read of the interaction journal. TG Secretary and the sales agent use different scopes. Business Tracker reads aggregate counters. Traffic Hub remains authoritative for traffic source and verified identity. A Traffic Hub restriction blocks reactivation for the exact linked identity.
+
+The existing NeuroSeller lead and active catalogue remain the commercial source of truth. The coordination layer stores a selected offer reference and resolves current catalogue data on read. Telegram message bodies remain in their originating systems. This first integration handles internal coordination and preparation on synthetic data. See the [engagement contract](TRAFFIC_HUB.md#stage-4-общий-контур-коммуникаций).
