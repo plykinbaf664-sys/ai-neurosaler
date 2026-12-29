@@ -101,11 +101,11 @@ export async function checkSecretaryLifecycle({ revenueOwner, trafficDsn, secret
     await connection.end();
   }
 
-  for (const role of ["secretary", "sales", "owner"]) {
+  for (const role of ["secretary", "sales", "owner", "dot_receipt"]) {
     const token = credential();
     await revenueOwner.query(
       "insert into public.traffic_credentials(token_digest, actor, scope) values ($1, $2, $3)",
-      [createHash("sha256").update(token).digest(), "fixture-stage-five-" + role, "engagement_" + role],
+      [createHash("sha256").update(token).digest(), "fixture-stage-five-" + (role === "dot_receipt" ? "sales" : role), "engagement_" + role],
     );
     env["REVENUE_E2E_" + role.toUpperCase() + "_TOKEN"] = token;
   }

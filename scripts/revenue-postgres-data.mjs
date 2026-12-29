@@ -10,13 +10,14 @@ export const tables = [
   "traffic_credentials", "traffic_observations", "traffic_subject_keys", "traffic_exceptions",
   "traffic_qualifications", "traffic_commands", "traffic_preparations",
   "engagement_cases", "engagement_journal",
-  "engagement_followups", "engagement_replies",
+  "engagement_followups", "engagement_replies", "engagement_dialogues",
 ];
 
 const seeds = new Set(["expert_profile", "expert_offers", "expert_faq", "expert_objections", "library_materials", "runtime_settings"]);
 const inventorySizes = [
   tables.indexOf("traffic_candidates"), tables.indexOf("traffic_credentials"),
-  tables.indexOf("engagement_cases"), tables.indexOf("engagement_followups"), tables.length,
+  tables.indexOf("engagement_cases"), tables.indexOf("engagement_followups"),
+  tables.indexOf("engagement_dialogues"), tables.length,
 ];
 const pageSize = 200;
 const tableName = name => "public." + name;

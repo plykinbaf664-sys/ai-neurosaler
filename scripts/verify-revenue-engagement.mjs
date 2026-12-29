@@ -336,6 +336,7 @@ export async function checkRevenueEngagement(owner, traffic, connectionString) {
     assert.deepEqual(digest, {
       outboundEnabled: false, total: 7, waiting: 0, needsPermission: 0, ready: 0, claimed: 0, proposed: 0,
       ownerHold: 0, trafficHold: 2, optedOut: 2, open: 3, offerUnavailable: 0, replyPending: 0,
+      contactPending: 0, dotOwned: 0,
     });
     assert.ok(!JSON.stringify(digest).includes(main));
 
@@ -484,7 +485,7 @@ export async function checkRevenueEngagement(owner, traffic, connectionString) {
     if (reserveRace.status === 200) {
       assert.equal((await caseView(competing)).status, "reply_pending");
     } else {
-      assert.equal((await post(secretary, reserve(competing, 5, "81"), 409)).result.status, "ownership_hold");
+      assert.equal((await post(secretary, reserve(competing, 5, "81"), 200)).result.status, "reserved");
     }
     assert.equal((await post(secretary, reserve(blocked, 6, "81"), 409)).result.status, "traffic_hold");
     const edited = "9960106";
@@ -509,6 +510,104 @@ export async function checkRevenueEngagement(owner, traffic, connectionString) {
     assert.equal((await post(secretary, reserve(edited, 9, "83"), 409)).result.status, "stale_inbound");
     await doAction(secretary, edited, "invalidate_evidence", undefined, { messageId: "82" });
     assert.equal((await caseView(edited)).offerId, null);
+
+    const receiptKey = await issue("test-sales", "engagement_dot_receipt");
+    const proactive = "9960201", reactivated = "9960202", unmatched = "9960203", handoffRace = "9960204";
+    const connectionFingerprint = createHash("sha256").update("synthetic-business-connection").digest("hex");
+    const receiptFields = providerMessageId => ({ connectionFingerprint, providerMessageId });
+    const reflect = (id, message, fields = {}) =>
+      doAction(secretary, id, "account_activity", undefined, { ...receiptFields(message), ...fields });
+    const proactiveReceipt = command(proactive, "dot_receipt", 0, receiptFields("190"));
+    await post(sales, proactiveReceipt, 403);
+    await post(operator, proactiveReceipt, 403);
+    await view(receiptKey, "case&telegramId=" + proactive, 403);
+    const registered = await post(receiptKey, proactiveReceipt, 200);
+    assert.deepEqual(await post(receiptKey, proactiveReceipt, 200), registered);
+    current = await caseView(proactive);
+    assert.equal(current.status, "contact_pending");
+    assert.equal(current.dialogueOwner, "unknown");
+    assert.equal(current.secretaryAllowed, false);
+    await inbound(proactive);
+    assert.equal((await caseView(proactive)).secretaryAllowed, false);
+    assert.equal((await reflect(proactive, "190")).accountActivity, "dot");
+    assert.equal((await reflect(proactive, "190")).status, "already_recorded");
+    current = await caseView(proactive, sales);
+    assert.equal(current.dialogueOwner, "dot");
+    assert.equal(current.dialogueSalesActor, "test-sales");
+    assert.equal(current.lastInboundMessageId, "81");
+    assert.equal((await post(secretary, reserve(proactive, current.revision, "81"), 409)).result.status, "ownership_hold");
+    await caseView(proactive, otherSales, 404);
+    await doAction(sales, proactive, "propose", current.revision, { nextAction: "send_offer" });
+    assert.equal((await caseView(proactive, sales)).nextAction, "send_offer");
+    await inbound(proactive, "2026-01-01T13:34:01.000Z", "82");
+    current = await caseView(proactive, sales);
+    assert.equal(current.dialogueOwner, "dot");
+    assert.equal(current.nextAction, null);
+    assert.ok(current.history.some(item => item.action === "account_activity" && item.accountActivity === "dot"));
+    const otherReceiptKey = await issue("test-other-sales", "engagement_dot_receipt");
+    await doAction(otherReceiptKey, proactive, "dot_receipt", current.revision, receiptFields("192"), 404);
+    await doAction(receiptKey, proactive, "dot_receipt", current.revision, receiptFields("192"));
+    assert.equal((await reflect(proactive, "192")).accountActivity, "dot");
+    assert.equal((await caseView(proactive, sales)).dialogueOwner, "dot");
+
+    await ready(reactivated, "education");
+    await doAction(sales, reactivated, "claim", 4);
+    await doAction(sales, reactivated, "propose", 5, { nextAction: "share_learning" });
+    current = await caseView(reactivated, sales);
+    assert.equal(current.dialogueOwner, "secretary");
+    assert.equal(current.secretaryAllowed, true);
+    await doAction(receiptKey, reactivated, "dot_receipt", 6, receiptFields("190"));
+    assert.equal((await reflect(reactivated, "190")).accountActivity, "dot");
+    await inbound(reactivated, "2026-01-01T13:34:01.000Z", "82");
+    assert.equal((await caseView(reactivated, sales)).dialogueOwner, "dot");
+    assert.equal((await reflect(reactivated, "191")).accountActivity, "unattributed");
+    current = await caseView(reactivated, sales);
+    assert.equal(current.dialogueOwner, "dot");
+    assert.equal(current.status, "owner_hold");
+    await doAction(operator, reactivated, "handoff", current.revision, { to: "secretary" });
+    assert.equal((await caseView(reactivated)).secretaryAllowed, true);
+    await caseView(reactivated, sales, 404);
+
+    await doAction(receiptKey, unmatched, "dot_receipt", 0, receiptFields("191"));
+    assert.equal((await reflect(unmatched, "191", { connectionFingerprint: "a".repeat(64) })).accountActivity, "unattributed");
+    assert.equal((await reflect(unmatched, "191")).accountActivity, "unattributed");
+    await inbound(unmatched);
+    current = await caseView(unmatched);
+    assert.equal(current.dialogueOwner, "secretary");
+    assert.equal(current.status, "owner_hold");
+    await doAction(secretary, unmatched, "opt_out");
+    assert.equal((await doAction(operator, unmatched, "handoff", current.revision + 1, { to: "dot", salesActor: "test-sales" }, 409)).status,
+      "opted_out");
+    assert.equal((await caseView(unmatched)).status, "opted_out");
+
+    await inbound(handoffRace);
+    const explicit = command(handoffRace, "handoff", 1, { to: "dot", salesActor: "test-sales" });
+    const race = await Promise.all([post(operator, explicit), post(secretary, reserve(handoffRace, 1, "81"))]);
+    assert.deepEqual(race.map(result => result.status).sort(), [200, 409]);
+    current = await caseView(handoffRace);
+    if (race[0].status === 200) {
+      assert.equal(current.dialogueOwner, "dot");
+      assert.deepEqual(await post(operator, explicit, 200), race[0]);
+    } else {
+      assert.equal(current.dialogueOwner, "secretary");
+      assert.equal((await doAction(operator, handoffRace, "handoff", current.revision, { to: "dot", salesActor: "test-sales" }, 409)).status,
+        "reply_pending");
+    }
+    assert.equal((await doAction(operator, blocked, "handoff", 6, { to: "dot", salesActor: "test-sales" }, 409)).status, "traffic_hold");
+    const aba = "9960205";
+    await inbound(aba);
+    const openedWithEpoch = await caseView(aba);
+    await qualify(aba, 1);
+    assert.equal((await caseView(aba)).ownershipEpoch, openedWithEpoch.ownershipEpoch);
+    await doAction(operator, aba, "takeover", 2);
+    await doAction(operator, aba, "release", 3);
+    const returned = await caseView(aba);
+    assert.equal(returned.secretaryAllowed, true);
+    assert.ok(returned.ownershipEpoch > openedWithEpoch.ownershipEpoch);
+    const expiredDraft = { ...reserve(aba, returned.revision, "81"), ownershipEpoch: openedWithEpoch.ownershipEpoch };
+    assert.equal((await post(secretary, expiredDraft, 409)).result.status, "stale_ownership");
+    await post(secretary, { ...reserve(aba, returned.revision, "81"), ownershipEpoch: returned.ownershipEpoch }, 200);
+    console.log("PASS Stage 6 scoped Dot receipts, durable ownership, shared-account holds, handoffs, suppression and admission races");
 
     console.log("PASS Stage 5 HTTP follow-up timing, explicit consent, reflected hold, catalogue and inbound freshness, one-use admission, settlement, reconciliation and sales race");
     await owner.query("update public.traffic_credentials set revoked_at=now() where scope='engagement_tracker'");

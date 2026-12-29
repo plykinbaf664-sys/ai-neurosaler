@@ -12,6 +12,7 @@ psql -X -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres -f /boo
 psql_owner() {
   PGUSER="$POSTGRES_USER" PGDATABASE=neuroseller psql -X -v ON_ERROR_STOP=1 "$@"
 }
+migration_count=0
 for migration in /migrations/[0-9][0-9][0-9]_*.sql; do
   {
     printf 'set role neuroseller_migrator;\n'
@@ -19,11 +20,12 @@ for migration in /migrations/[0-9][0-9][0-9]_*.sql; do
     sed -e 's/\r$//' -e '/^begin;$/d' -e '/^commit;$/d' "$migration"
     printf '\n'
   } | psql_owner --single-transaction --file=-
+  migration_count=$((migration_count + 1))
 done
-psql_owner --single-transaction --file=- <<'SQL'
+psql_owner -v migration_count="$migration_count" --single-transaction --file=- <<'SQL'
 set role neuroseller_migrator;
 create table public.neuroseller_schema_migrations (version integer primary key);
-insert into public.neuroseller_schema_migrations select generate_series(1,22);
+insert into public.neuroseller_schema_migrations select generate_series(1,:migration_count);
 \i /bootstrap/neuroseller-acl.sql
 SQL
 
