@@ -335,9 +335,182 @@ export async function checkRevenueEngagement(owner, traffic, connectionString) {
     const digest = await view(tracker, "digest");
     assert.deepEqual(digest, {
       outboundEnabled: false, total: 7, waiting: 0, needsPermission: 0, ready: 0, claimed: 0, proposed: 0,
-      ownerHold: 0, trafficHold: 2, optedOut: 2, open: 3, offerUnavailable: 0,
+      ownerHold: 0, trafficHold: 2, optedOut: 2, open: 3, offerUnavailable: 0, replyPending: 0,
     });
     assert.ok(!JSON.stringify(digest).includes(main));
+
+    // Stage 5 uses the same handlers and scoped credentials as existing connectors.
+    await assert.rejects(traffic.query("select * from public.engagement_followups"), { code: "42501" });
+    await assert.rejects(traffic.query("select * from public.engagement_replies"), { code: "42501" });
+    await assert.rejects(traffic.query("select public.engagement_catalogue()"), { code: "42501" });
+    const scheduled = "9960100";
+    const agreed = "9960101";
+    const replying = "9960102";
+    const competing = "9960103";
+    const sameCommand = "9960104";
+    const directHold = "9960105";
+    const schedule = (id, revision, reason, options = {}, key = secretary, status = 200) =>
+      doAction(key, id, "schedule_followup", revision, { reason, ...options }, status);
+    await inbound(scheduled);
+    await qualify(scheduled, 1);
+    assert.equal((await schedule(scheduled, 2, "education", {}, secretary, 409)).status, "needs_permission");
+    await schedule(scheduled, 2, "agreed", { notBefore: "2026-13-01T12:00:00.000Z" }, secretary, 400);
+    assert.equal((await schedule(scheduled, 2, "agreed", { notBefore: startTime }, secretary, 409)).status, "needs_permission");
+    await schedule(scheduled, 2, "development", { notBefore: startTime }, secretary, 400);
+    await schedule(scheduled, 2, "consulting", {}, sales, 403);
+    await permission(scheduled, 2);
+
+    for (const [offset, reason, seconds] of [[0, "education", 172800], [1, "consulting", 43200], [2, "development", 604800]]) {
+      assert.equal((await schedule(scheduled, 3 + offset, reason, {}, offset === 2 ? operator : secretary)).revision, 4 + offset);
+      const detail = await caseView(scheduled);
+      assert.equal(detail.status, "waiting");
+      assert.equal(detail.followupReason, reason);
+      assert.equal(Date.parse(detail.readyAt) - Date.parse(detail.waitingSince), seconds * 1000);
+    }
+    assert.ok(!(await view(sales, "queue")).cases.some(item => item.telegramId === scheduled));
+
+    await inbound(agreed);
+    await qualify(agreed, 1);
+    const agreedAt = new Date(Date.now() + 2 * 86400000).toISOString();
+    assert.equal((await schedule(agreed, 2, "agreed", { notBefore: agreedAt }, secretary, 409)).status, "needs_permission");
+    assert.equal((await permission(agreed, 2)).revision, 3);
+    const exactSchedule = command(agreed, "schedule_followup", 3, { reason: "agreed", notBefore: agreedAt });
+    const agreedResult = await post(secretary, exactSchedule, 200);
+    assert.deepEqual(await post(secretary, exactSchedule, 200), agreedResult);
+    const agreedCase = await caseView(agreed);
+    assert.equal(agreedCase.followupReason, "agreed");
+    assert.equal(new Date(agreedCase.readyAt).toISOString(), agreedAt);
+    assert.ok(agreedCase.permissionAt);
+    await owner.query("update public.engagement_followups set not_before=now()-interval '1 minute' where telegram_id=$1", [agreed]);
+    assert.ok((await view(sales, "queue")).cases.some(item => item.telegramId === agreed));
+    assert.equal((await doAction(sales, agreed, "claim", 4)).revision, 5);
+    assert.equal((await doAction(sales, agreed, "propose", 5, { nextAction: "schedule_consultation" })).revision, 6);
+    assert.equal((await doAction(secretary, agreed, "owner_hold")).revision, 7);
+    assert.equal((await caseView(agreed)).salesActor, null);
+    assert.equal((await caseView(agreed)).nextAction, null);
+    await caseView(agreed, sales, 404);
+    assert.equal((await inbound(agreed, "2026-01-01T13:45:00.000Z", "83")).revision, 8);
+    assert.equal((await caseView(agreed)).status, "owner_hold");
+    assert.equal((await caseView(agreed)).followupReason, null);
+    assert.equal((await doAction(operator, agreed, "release", 8)).revision, 9);
+    assert.equal((await caseView(agreed)).status, "open");
+    assert.equal((await schedule(agreed, 9, "agreed", { notBefore: agreedAt }, secretary, 409)).status, "needs_permission");
+    assert.equal((await schedule(agreed, 9, "education", {}, secretary, 409)).status, "needs_permission");
+    assert.equal((await doAction(secretary, directHold, "owner_hold")).revision, 1);
+    assert.equal((await inbound(directHold)).revision, 2);
+    assert.equal((await caseView(directHold)).ownerReflected, true);
+    assert.equal((await doAction(operator, directHold, "takeover", 2)).revision, 3);
+    assert.equal((await doAction(otherOwner, directHold, "release", 3, {}, 409)).status, "ownership_hold");
+
+    let version = (await view(secretary, "catalogue")).catalogueVersion;
+    assert.match(version, /^[0-9a-f]{64}$/);
+    assert.equal((await view(operator, "catalogue")).catalogueVersion, version);
+    const reserve = (id, revision, messageId, catalogueVersion = version) =>
+      command(id, "reserve_reply", revision, { messageId, catalogueVersion });
+    const settle = (id, reservationId, outcome, providerMessageId) => command(id, "settle_reply", undefined,
+      { reservationId, outcome, ...(providerMessageId === undefined ? {} : { providerMessageId }) });
+    const alternateSecretary = await issue("stage-five-alternate", "engagement_secretary");
+    await inbound(replying);
+    await post(sales, reserve(replying, 1, "81"), 403);
+    await post(operator, reserve(replying, 1, "81"), 403);
+    await post(tracker, reserve(replying, 1, "81"), 403);
+    await post(secretary, reserve(replying, 1, 81), 400);
+    assert.equal((await post(secretary, reserve(replying, 1, "82"), 409)).result.status, "stale_inbound");
+
+    await owner.query("update public.expert_offers set price_text = '12 credits' where id = $1", [offer.id]);
+    assert.equal((await post(secretary, reserve(replying, 1, "81"), 409)).result.status, "stale_catalogue");
+    const refreshed = (await view(secretary, "catalogue")).catalogueVersion;
+    assert.notEqual(refreshed, version);
+    version = refreshed;
+    await qualify(replying, 1);
+    assert.equal((await post(secretary, reserve(replying, 1, "81"), 409)).result.status, "stale_revision");
+
+    const requests = [reserve(replying, 2, "81"), reserve(replying, 2, "81")];
+    const results = await Promise.all([post(secretary, requests[0]), post(alternateSecretary, requests[1])]);
+    assert.deepEqual(results.map(item => item.status).sort(), [200, 409]);
+    const winner = results.findIndex(item => item.status === 200);
+    const [winnerKey, loserKey] = winner === 0 ? [secretary, alternateSecretary] : [alternateSecretary, secretary];
+    const reservation = requests[winner];
+    assert.deepEqual(results[winner].result, { status: "reserved", reservationId: reservation.commandId, revision: 3 });
+    assert.equal((await post(winnerKey, reservation, 409)).result.status, "reservation_replayed");
+    assert.equal((await post(secretary, reserve(replying, 3, "81"), 409)).result.status, "reply_pending");
+    await post(loserKey, settle(replying, reservation.commandId, "not_sent"), 404);
+    await post(winnerKey, settle(replying, reservation.commandId, "sent"), 400);
+    await post(winnerKey, settle(agreed, reservation.commandId, "not_sent"), 404);
+
+    const unknown = settle(replying, reservation.commandId, "unknown");
+    assert.deepEqual((await post(winnerKey, unknown, 200)).result, { status: "applied", revision: 4 });
+    assert.deepEqual(await post(winnerKey, unknown, 200), { status: 200, result: { status: "applied", revision: 4 } });
+    assert.equal((await inbound(replying, "2026-01-01T13:45:00.000Z", "82")).revision, 5);
+    assert.equal((await post(secretary, reserve(replying, 5, "82"), 409)).result.status, "reply_pending");
+    assert.equal((await caseView(replying)).replyState.status, "unknown");
+    assert.equal((await post(winnerKey, settle(replying, reservation.commandId, "sent", "88"), 409)).result.status, "reply_pending");
+    const ownerSettlement = settle(replying, reservation.commandId, "sent", "88");
+    assert.equal((await post(operator, ownerSettlement, 409)).result.status, "ownership_hold");
+    await doAction(operator, replying, "takeover", 5);
+    assert.equal((await post(secretary, reserve(replying, 6, "82"), 409)).result.status, "owner_hold");
+    const reconcile = settle(replying, reservation.commandId, "sent", "88");
+    assert.deepEqual((await post(operator, reconcile, 200)).result, { status: "applied", revision: 7 });
+    assert.deepEqual(await post(operator, reconcile, 200), { status: 200, result: { status: "applied", revision: 7 } });
+    assert.equal((await post(winnerKey, settle(replying, reservation.commandId, "sent", "88"), 200)).result.status, "already_settled");
+    assert.equal((await post(winnerKey, settle(replying, reservation.commandId, "sent", "89"), 409)).result.status, "settlement_conflict");
+    assert.equal((await caseView(replying)).lastInboundMessageId, "82");
+    await doAction(operator, replying, "release", 7);
+    const second = reserve(replying, 8, "82");
+    await post(secretary, second, 200);
+    const acknowledged = settle(replying, second.commandId, "sent", "91");
+    await post(secretary, acknowledged, 200);
+    assert.equal((await post(secretary, reserve(replying, 10, "82"), 409)).result.status, "reply_already_sent");
+    const history = (await caseView(replying)).history;
+    assert.equal(history.filter(item => item.action === "reserve_reply").length, 2);
+    assert.ok(history.some(item => item.action === "settle_reply" && item.fact.providerMessageId === "91"));
+
+    await inbound(sameCommand);
+    const retrySame = reserve(sameCommand, 1, "81");
+    const sameResults = await Promise.all([post(secretary, retrySame), post(secretary, retrySame)]);
+    assert.deepEqual(sameResults.map(item => item.result.status).sort(), ["reservation_replayed", "reserved"]);
+    assert.equal((await inbound(sameCommand, "2026-01-01T13:45:00.000Z", "82")).revision, 3);
+    assert.equal((await post(secretary, reserve(sameCommand, 3, "82"), 409)).result.status, "reply_pending");
+    await doAction(operator, sameCommand, "opt_out");
+    assert.equal((await post(secretary, settle(sameCommand, retrySame.commandId, "not_sent"), 200)).result.status, "applied");
+    assert.equal((await post(secretary, reserve(sameCommand, 5, "82"), 409)).result.status, "opted_out");
+
+    await ready(competing, "both");
+    const [claimRace, reserveRace] = await Promise.all([
+      post(sales, command(competing, "claim", 4)),
+      post(secretary, reserve(competing, 4, "81")),
+    ]);
+    assert.equal([claimRace, reserveRace].filter(item => item.status === 200).length, 1);
+    if (reserveRace.status === 200) {
+      assert.equal((await caseView(competing)).status, "reply_pending");
+    } else {
+      assert.equal((await post(secretary, reserve(competing, 5, "81"), 409)).result.status, "ownership_hold");
+    }
+    assert.equal((await post(secretary, reserve(blocked, 6, "81"), 409)).result.status, "traffic_hold");
+    const edited = "9960106";
+    await inbound(edited);
+    const qualifies = { direction: "education", offerId: offer.id };
+    const firstEvidence = command(edited, "qualify", 1, { ...qualifies, messageId: "81" });
+    const firstApplied = await post(secretary, firstEvidence, 200);
+    assert.deepEqual(await post(secretary, firstEvidence, 200), firstApplied);
+    await inbound(edited, "2026-01-01T13:45:00.000Z", "82");
+    await doAction(secretary, edited, "qualify", 3, { ...qualifies, messageId: "82" });
+    await doAction(secretary, edited, "invalidate_evidence", undefined, { messageId: "81" });
+    assert.equal((await caseView(edited)).offerId, offer.id);
+    await inbound(edited, "2026-01-01T13:46:00.000Z", "83");
+    await doAction(secretary, edited, "permission", 6, { messageId: "83" });
+    await schedule(edited, 7, "education");
+    assert.equal((await caseView(edited)).status, "waiting");
+    await doAction(secretary, edited, "invalidate_evidence", undefined, { messageId: "83" });
+    const withdrawn = await caseView(edited);
+    assert.equal(withdrawn.permissionAt, null);
+    assert.equal(withdrawn.offerId, offer.id);
+    assert.equal(withdrawn.readyAt, null);
+    assert.equal((await post(secretary, reserve(edited, 9, "83"), 409)).result.status, "stale_inbound");
+    await doAction(secretary, edited, "invalidate_evidence", undefined, { messageId: "82" });
+    assert.equal((await caseView(edited)).offerId, null);
+
+    console.log("PASS Stage 5 HTTP follow-up timing, explicit consent, reflected hold, catalogue and inbound freshness, one-use admission, settlement, reconciliation and sales race");
     await owner.query("update public.traffic_credentials set revoked_at=now() where scope='engagement_tracker'");
     await view(tracker, "digest", 401);
     await owner.query("update public.traffic_credentials set revoked_at=now() where scope='engagement_secretary'");

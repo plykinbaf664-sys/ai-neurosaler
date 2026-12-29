@@ -4,7 +4,7 @@ import { trafficBody, trafficCredential, trafficError, trafficObject, trafficRes
 export const runtime = "nodejs";
 
 const views = new Set(["catalogue", "queue", "assigned", "case", "digest"]);
-const successfulCommands = new Set(["applied", "out_of_order", "already_opted_out"]);
+const successfulCommands = new Set(["applied", "out_of_order", "already_opted_out", "reserved", "already_settled"]);
 
 export async function GET(request: Request) {
   try {

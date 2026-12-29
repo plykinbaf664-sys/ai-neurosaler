@@ -93,7 +93,7 @@ function psql(database, user, args, input) {
   return check(run(binary("psql"), ["-X", "-v", "ON_ERROR_STOP=1", ...args], { env: config, input }), "psql");
 }
 
-async function migrate(database, through = 22) {
+async function migrate(database, through = 23) {
   psql(database, "neuroseller_migrator", ["--single-transaction", "--file=-"],
     "create schema if not exists extensions; revoke all on schema extensions from public; create extension if not exists pgcrypto schema extensions;\n");
   const paths = (await readdir("supabase/sql")).filter(name => /^\d{3}_.*\.sql$/.test(name) && Number(name.slice(0, 3)) <= through).sort();
@@ -173,6 +173,8 @@ async function aclChecks() {
     await assert.rejects(db.query("select public.traffic_receive_observations(null,null)"), { code: "42501" });
     await assert.rejects(db.query("select public.engagement_read(null,null)"), { code: "42501" });
     await assert.rejects(db.query("select * from public.engagement_cases"), { code: "42501" });
+    await assert.rejects(db.query("select * from public.engagement_followups"), { code: "42501" });
+    await assert.rejects(db.query("select * from public.engagement_replies"), { code: "42501" });
     await assert.rejects(db.query("create table public.denied(id int)"), { code: "42501" });
   });
   await withPool("neuroseller", "neuroseller_backup", async db => {
@@ -180,6 +182,8 @@ async function aclChecks() {
     await assert.rejects(db.query("delete from public.threads_agent_charges"), { code: "42501" });
     assert.ok((await db.query("select count(*)::int as n from public.engagement_journal")).rows[0].n > 0);
     await assert.rejects(db.query("delete from public.engagement_cases"), { code: "42501" });
+    assert.ok((await db.query("select count(*)::int as n from public.engagement_replies")).rows[0].n > 0);
+    await assert.rejects(db.query("delete from public.engagement_replies"), { code: "42501" });
   });
   console.log("PASS isolation and read-only backup role across both databases");
 }
@@ -245,16 +249,17 @@ async function rehearse(records) {
   assert.deepEqual(reconciliation, exportManifest);
   cli(["import", snapshot], config, 1);
   assert.deepEqual(JSON.parse(cli(["reconcile", snapshot], config)), exportManifest);
-  assert.equal(Object.keys(exportManifest).length, 32);
+  assert.equal(Object.keys(exportManifest).length, 34);
   assert.equal(exportManifest.threads_agent_charges.count, 3);
   for (const table of ["traffic_credentials", "traffic_observations", "traffic_subject_keys", "traffic_exceptions",
-    "traffic_qualifications", "traffic_commands", "traffic_preparations", "engagement_cases", "engagement_journal"]) {
+    "traffic_qualifications", "traffic_commands", "traffic_preparations", "engagement_cases", "engagement_journal",
+    "engagement_followups", "engagement_replies"]) {
     assert.ok(exportManifest[table].count > 0, table + " has data covered by reconciliation");
   }
-  console.log("PASS encrypted data export, transactional import, repeat protection, and 32-table reconciliation");
+  console.log("PASS encrypted data export, transactional import, repeat protection, and 34-table reconciliation");
 
 
-  for (const [version, tableCount] of [[19, 19], [20, 23], [21, 30]]) {
+  for (const [version, tableCount] of [[19, 19], [20, 23], [21, 30], [22, 32]]) {
     await createTarget("neuroseller", true);
     await migrate(target, version);
     if (version >= 20) {
@@ -265,10 +270,16 @@ async function rehearse(records) {
         evidenceUrl: "https://example.test/legacy-snapshot",
       }]));
     }
-    if (version === 21) {
+    if (version >= 21) {
       await withPool(target, "neuroseller_migrator", db => db.query(`
         insert into public.traffic_credentials(token_digest,actor,scope) values ($1,'legacy-operator','operate')
       `, [randomBytes(32)]));
+    }
+    if (version === 22) {
+      await withPool(target, "neuroseller_migrator", db => db.query(`
+        insert into public.engagement_cases(telegram_id,revision,last_inbound_at,last_inbound_message_id,waiting_since)
+        values (9960022,3,'2026-12-20T09:00:00Z',22,'2026-12-20T10:00:00Z')
+      `));
     }
     const archive = join(work, "migration-" + version + ".age");
     const manifest = JSON.parse(cli(["export", archive], {
@@ -281,13 +292,22 @@ async function rehearse(records) {
     await migrate(target);
     const restored = JSON.parse(cli(["import", archive], config));
     for (const name of Object.keys(manifest)) assert.deepEqual(restored[name], manifest[name]);
-    assert.equal(restored.engagement_cases.count, 0);
+    assert.equal(restored.engagement_cases.count, version === 22 ? 1 : 0);
+    assert.equal(restored.engagement_followups.count, 0);
+    assert.equal(restored.engagement_replies.count, 0);
+    if (version === 22) {
+      await withPool(target, "neuroseller_migrator", async db => {
+        const { rows: [legacy] } = await db.query(`select public.engagement_ready_at(s) = s.waiting_since + interval '24 hours' as preserved
+          from public.engagement_cases s where telegram_id = 9960022`);
+        assert.equal(legacy.preserved, true);
+      });
+    }
     assert.equal(restored.engagement_journal.count, 0);
-    assert.equal(restored.traffic_credentials.count, version === 21 ? 1 : 0);
+    assert.equal(restored.traffic_credentials.count, version >= 21 ? 1 : 0);
     assert.equal(restored.traffic_events.count, version >= 20 ? 1 : 0);
     assert.deepEqual(JSON.parse(cli(["reconcile", archive], config)), restored);
   }
-  console.log("PASS migration 019, 020 and 021 snapshots on original schemas and imports into 022");
+  console.log("PASS migration 019 through 022 snapshots on original schemas and imports into 023");
 
   const start = performance.now();
   for (const app of ["neuroseller", "tg_secretary"]) {
@@ -400,6 +420,20 @@ try {
     console.log("SKIP encrypted migration and restore requested by REVENUE_VERIFY_NATIVE_ONLY");
   } else {
     await rehearse(records);
+  }
+  if (process.env.REVENUE_SECRETARY_WORKTREE) {
+    const database = "secretary_v1_synthetic";
+    await withPool("postgres", "revenue_admin", async admin => {
+      await admin.query("create database secretary_v1_synthetic owner tg_secretary_migrator");
+      await admin.query("revoke all on database secretary_v1_synthetic from public");
+      await admin.query("grant connect on database secretary_v1_synthetic to tg_secretary_app");
+    });
+    const { checkSecretaryLifecycle } = await import("./verify-revenue-secretary.mjs");
+    await withPool("neuroseller", "neuroseller_migrator", revenueOwner => checkSecretaryLifecycle({
+      revenueOwner, trafficDsn: dsn("neuroseller", "traffic_app"),
+      secretaryMigrationDsn: dsn(database, "tg_secretary_migrator"), secretaryAppDsn: dsn(database, "tg_secretary_app"),
+      tlsRoot: env.REVENUE_PG_SSLROOTCERT,
+    }));
   }
   if (!origin) console.log("SKIP PostgREST parity without REVENUE_POSTGREST_EXE");
   success = true;

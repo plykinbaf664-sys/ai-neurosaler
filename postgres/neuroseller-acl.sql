@@ -42,6 +42,7 @@ begin
       public.traffic_read_operations(text,uuid), public.traffic_operate(text,jsonb) to traffic_app;
   end if;
   if to_regclass('public.engagement_cases') is not null then
+    -- Includes Stage 5 admissions through the same two RPCs. Lifecycle tables and helpers stay private.
     grant execute on function public.engagement_read(text,text,text),
       public.engagement_operate(text,jsonb) to traffic_app;
   end if;

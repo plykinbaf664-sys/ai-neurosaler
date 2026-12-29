@@ -261,3 +261,9 @@ See [the Traffic Hub v1 contract](TRAFFIC_HUB.md) for request examples, evidence
 The existing Next.js process hosts the shared engagement API. Migration 022 tracks the current communication owner, qualification, consent, next action, and a bounded read of the interaction journal. TG Secretary and the sales agent use different scopes. Business Tracker reads aggregate counters. Traffic Hub remains authoritative for traffic source and verified identity. A Traffic Hub restriction blocks reactivation for the exact linked identity.
 
 The existing NeuroSeller lead and active catalogue remain the commercial source of truth. The coordination layer stores a selected offer reference and resolves current catalogue data on read. Telegram message bodies remain in their originating systems. This first integration handles internal coordination and preparation on synthetic data. See the [engagement contract](TRAFFIC_HUB.md#stage-4-общий-контур-коммуникаций).
+
+## Stage 5 Commercial lifecycle
+
+The TG Secretary V1 process publishes durable structured events to the existing engagement API. Conversation text and detailed Qwen evidence stay in the Secretary database. Revenue OS resolves offer references from the current catalogue and records ownership, follow-up intent, and delivery decisions in PostgreSQL.
+
+An agreed follow-up time and a commercial default are distinct scheduling inputs. Both inputs require an explicit permission event after the latest inbound. The send reservation is consumed once after the current inbound, revision and catalogue have been checked. Delivery outcome is recorded separately. Unknown delivery blocks automatic repetition. Telegram and PostgreSQL do not share a transaction. The Secretary also keeps its local checks and uses a final eligibility check in its process. A confirmed provider response can be reconciled independently of a newer inbound. The existing sales CLI prepares a proposed action and does not send messages.

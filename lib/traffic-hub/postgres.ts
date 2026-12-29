@@ -49,7 +49,7 @@ export function readEngagement(digest: string, view: string, telegramId?: string
 }
 
 export function operateEngagement(digest: string, command: Record<string, unknown>) {
-  return callPostgresRpc<{ status: string; revision?: number }>(getTrafficPool(), "engagement_operate", {
+  return callPostgresRpc<{ status: string; revision?: number; reservationId?: string }>(getTrafficPool(), "engagement_operate", {
     p_digest: digest, p: command,
   });
 }
