@@ -140,3 +140,13 @@ Migration 024 adds dialogue ownership to the existing case response. `dialogueOw
 Use the existing CLI's `case`, `assigned` and JSON-on-stdin `command` for case reads, proposals and owner operations. A different credential scope is required for receipt intake. The fingerprint is the lowercase hex SHA-256 of the opaque Telegram Business connection identifier, preserving message and connection scope without storing the raw identifier in Revenue. Only the trusted transport may attest receipt evidence. The ordinary sales credential, sender account, message body, names and timing provide no attribution. A late receipt, revoked receipt credential, mismatched scope or absent echo requires explicit owner resolution. An account hold preserves the preceding assignment while denying automation. Provider operations already in flight may finish after a newer hold. Live attribution requires separate validation and activation of a trusted provider bridge. The local harness uses a synthetic receipt adapter and synthetic Telegram updates.
 
 The 024 table is covered by the 35-table data inventory. Snapshots through 023 retain their column shapes. Currently surviving historical transfers are recognized from the accepted history. An assignment that already disappeared under legacy behavior needs an explicit owner decision.
+
+## Threads Outreach
+
+[Адаптер источника](https://github.com/plykinbaf664-sys/threads-outreach/blob/4082103/scripts/traffic-hub.mjs) принимает файл очереди кандидатов с `--candidates` или журнал с `--qualified`. Отдельный `--evidence` указывает проверенные сигналы с точными фрагментами исходного текста. По умолчанию команда показывает счётчики локального предпросмотра. Для `--upload` используются `TRAFFIC_HUB_ORIGIN` и отдельный `TRAFFIC_HUB_INGEST_TOKEN`. Хеш имени связывает наблюдения только внутри данного источника. Поле `verified` пустое, разрешение на контакт этим источником не заявляется.
+
+## Business Tracker
+
+`node scripts/revenue-tracker.mjs` читает итог из `AI Sales Intelligence — Pipeline` в диапазоне `'Воронка — экспорт'!A2:K18`. Эта вкладка уже служит источником сводки «Воронка — все источники» в «Мои материалы». Операционную сводку возвращает `GET /api/traffic/v1/engagement?view=digest`.
+
+Для чтения нужны `REVENUE_ENGAGEMENT_ORIGIN`, `REVENUE_TRACKER_ENGAGEMENT_TOKEN` с ролью `engagement_tracker`, `REVENUE_TRACKER_SHEETS_SPREADSHEET_ID` и `REVENUE_TRACKER_SHEETS_ACCESS_TOKEN` с областью `https://www.googleapis.com/auth/spreadsheets.readonly`. Передавайте реквизиты через защищённое окружение. JSON содержит результаты каждого источника. При частичном сбое результат второго источника сохраняется, команда завершается с кодом 1.

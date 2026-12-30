@@ -269,3 +269,7 @@ Dot integration uses the existing agent through approved tools. The first path i
 ## Dialogue ownership on a shared Telegram account
 
 Revenue tracks who owns a dialogue separately from queue claims, next actions, opt-outs and pauses. Incoming contact defaults to Secretary and preserves assignments already established by receipt correlation or an explicit owner decision. Attribution on the shared Telegram Business account requires the private chat, connection fingerprint and provider message ID matched against a receipt from a distinct trusted credential. Unmatched activity closes automation while the prior assignment stays visible. The owner may resolve the hold explicitly. This keeps attribution deterministic and prevents both roles from treating an inbound as authorization to reply. Existing case reads and the CLI remain the coordination surface.
+
+### Граница коммерческого учёта Business Tracker
+
+Существующая таблица публикует коммерческие итоги через «Воронка — экспорт». Revenue предоставляет собственную операционную сводку. Команда чтения возвращает оба результата отдельно: у них разные наборы сущностей и периоды измерения. При частичном сбое сохраняется результат доступного источника.
