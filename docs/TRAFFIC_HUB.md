@@ -150,3 +150,56 @@ The 024 table is covered by the 35-table data inventory. Snapshots through 023 r
 `node scripts/revenue-tracker.mjs` читает итог из `AI Sales Intelligence — Pipeline` в диапазоне `'Воронка — экспорт'!A2:K18`. Эта вкладка уже служит источником сводки «Воронка — все источники» в «Мои материалы». Операционную сводку возвращает `GET /api/traffic/v1/engagement?view=digest`.
 
 Для чтения нужны `REVENUE_ENGAGEMENT_ORIGIN`, `REVENUE_TRACKER_ENGAGEMENT_TOKEN` с ролью `engagement_tracker`, `REVENUE_TRACKER_SHEETS_SPREADSHEET_ID` и `REVENUE_TRACKER_SHEETS_ACCESS_TOKEN` с областью `https://www.googleapis.com/auth/spreadsheets.readonly`. Передавайте реквизиты через защищённое окружение. JSON содержит результаты каждого источника. При частичном сбое результат второго источника сохраняется, команда завершается с кодом 1.
+
+## Локальный интеграционный пилот
+
+Запускайте из рабочего дерева Revenue OS с установленными зависимостями Node.js. Нужны утилиты PostgreSQL, рабочее дерево Threads Outreach с CLI и синтетическими fixtures, рабочее дерево TG Secretary и Python из его окружения. На Windows укажите абсолютные пути:
+
+```powershell
+$env:REVENUE_PG_BIN = '<каталог bin PostgreSQL>'
+$env:REVENUE_THREADS_WORKTREE = '<рабочее дерево Threads Outreach>'
+$env:REVENUE_SECRETARY_WORKTREE = '<рабочее дерево TG Secretary>'
+$env:REVENUE_SECRETARY_PYTHON = '<абсолютный путь к .venv/Scripts/python.exe>'
+$env:REVENUE_VERIFY_NATIVE_ONLY = '1'
+node scripts/verify-revenue-postgres.mjs --without-postgrest --integration-pilot
+```
+
+Проверка применяет Alembic в отдельной синтетической базе и запускает настоящий Runtime TG Secretary с синтетическими Telegram и Qwen. CLI Threads отправляет свои fixtures на локальный маршрут наблюдений. Проверяются два принятых события, точный повтор, одна кандидатура внутри источника, отсутствие подтверждённой идентификации и отклонение ключа с другой ролью. Синтетический пример TenChat проходит тот же маршрут с отдельным ключом источника, дословным сигналом и точным повтором. Запись не содержит подтверждения личности или разрешения на контакт. CLI Business Tracker читает локальную операционную сводку с отдельным ключом и получает синтетический ответ на фиксированный GET Sheets. При отдельном сбое каждого источника сохраняется результат второго, а команда даёт код 1. Реквизиты Google для прогона не требуются.
+
+Для расширенного прогона уберите `REVENUE_VERIFY_NATIVE_ONLY` и `--without-postgrest`. Укажите `REVENUE_AGE_BIN` для age и age-keygen, `REVENUE_POSTGREST_EXE` для PostgREST и `REVENUE_OPENSSL_EXE` для проверки PostgreSQL с TLS. При запуске без флагов пилота действуют существующие настройки проверочного скрипта.
+
+### Подключённый компьютер Dot
+
+Владелец запускает на том же компьютере, который явно подключён к Dot:
+
+```powershell
+$env:REVENUE_DOT_PILOT_SECONDS = '180'
+node scripts/verify-revenue-postgres.mjs --dot-pilot
+```
+
+`REVENUE_DOT_PILOT_SECONDS` принимает от 5 до 300 секунд. Отсчёт начинается после сообщения `DOT_PILOT_READY`. В нём указаны путь к временному файлу внутри игнорируемого `.data` и синтетический ID. Файл доступен текущему пользователю ОС и содержит loopback-адрес и одноразовый ключ продаж. Владелец даёт Dot путь к файлу и команды для запуска в том же рабочем дереве. Значения конфигурации загружает Node.js напрямую.
+
+```powershell
+$pilotFile = '<envFile из DOT_PILOT_READY>'
+$pilotCase = '<telegramId из DOT_PILOT_READY>'
+Remove-Item Env:REVENUE_ENGAGEMENT_ORIGIN, Env:REVENUE_ENGAGEMENT_TOKEN -ErrorAction SilentlyContinue
+node --env-file="$pilotFile" scripts/revenue-engagement.mjs catalogue
+node --env-file="$pilotFile" scripts/revenue-engagement.mjs case "$pilotCase"
+```
+
+После двух успешных чтений подготовьте выдачу учебного материала. Передайте команду на stdin CLI, взяв ревизию из ответа `case`. При повторе используйте тот же JSON и тот же `commandId`.
+
+```powershell
+$command = @{
+  telegramId = $pilotCase
+  commandId = [guid]::NewGuid().ToString()
+  expectedRevision = 1
+  action = 'propose'
+  nextAction = 'share_learning'
+} | ConvertTo-Json -Compress
+$command | node --env-file="$pilotFile" scripts/revenue-engagement.mjs command
+```
+
+Пилотный сервер принимает чтение каталога с единственным синтетическим оффером и чтение единственного дела. После успешных чтений сервер принимает только подготовку `share_learning` для этого дела. Для работы с Telegram нужен отдельно проверенный доверенный транспорт с устойчивым ID сообщения, привязкой к Business-соединению и корреляцией с эхом.
+
+`DOT_PILOT_EVIDENCE` с `externally_exercised_cli` означает, что сервер видел два успешных чтения, а журнал PostgreSQL подтвердил подготовку для пилотного ключа. Владелец отдельно подтверждает, что наблюдал запуск именно в своём подключённом Dot. Сам результат сервера удостоверяет доступ по ключу и подготовку. Команда `--dot-pilot-mock` запускает тот же CLI из скрипта и выдаёт `scripted_cli`. Оба режима используют временную базу, отзывают ключ и удаляют файл при завершении. Превышение срока без подтверждённых действий даёт ненулевой код.

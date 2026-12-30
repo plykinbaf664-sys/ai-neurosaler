@@ -14,8 +14,27 @@ import pg from "pg";
 const { readVerifiedThreadsAgentAsset } = await import("../lib/storage/commerce.ts");
 import { checkAdapters, checkTraffic } from "./verify-revenue-adapters.mjs";
 import { checkTrafficOperations } from "./verify-traffic-hub-operations.mjs";
-import { checkRevenueEngagement } from "./verify-revenue-engagement.mjs";
 import { consumeData, exportData } from "./revenue-postgres-data.mjs";
+import { checkRevenueEngagement } from "./verify-revenue-engagement.mjs";
+import { checkSourcePilot, checkDotPilot, pilotConfiguration, pilotSystemEnvironment } from "./verify-revenue-pilot.mjs";
+
+const pilot = pilotConfiguration(process.argv, process.env);
+const dotPilot = pilot.mode === "--dot-pilot" || pilot.mode === "--dot-pilot-mock";
+const cancellation = new AbortController();
+const cancel = () => cancellation.abort();
+if (dotPilot) process.on("SIGINT", cancel);
+if (dotPilot) process.on("SIGTERM", cancel);
+if (pilot.mode) {
+  const system = pilotSystemEnvironment();
+  const tooling = new Set([
+    "REVENUE_PG_BIN", "REVENUE_OPENSSL_EXE", "REVENUE_AGE_BIN", "REVENUE_POSTGREST_EXE",
+    "REVENUE_VERIFY_NATIVE_ONLY", "REVENUE_THREADS_WORKTREE",
+    "REVENUE_SECRETARY_WORKTREE", "REVENUE_SECRETARY_PYTHON",
+  ]);
+  for (const name of Object.keys(process.env)) {
+    if (!Object.hasOwn(system, name) && !tooling.has(name)) delete process.env[name];
+  }
+}
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   !/^(?:PG[A-Z_]+|REVENUE_(?:SOURCE|TARGET|BACKUP)_URL|POSTGRES_(?:URL|TLS_CA)|SUPABASE_(?:URL|SERVICE_ROLE_KEY))$/i.test(name)));
@@ -483,43 +502,55 @@ try {
     insert into public.expert_profile (is_active,expert_name,welcome_message,gift_message,gift_url,first_qual_question)
     values (true, 'Synthetic expert', 'Welcome', 'Gift', 'https://example.test/gift', 'Question?')
   `));
-  await withPool("tg_secretary", "tg_secretary_migrator", db => db.query(`
-    create table public.alembic_version(version_num text primary key);
-    insert into public.alembic_version values ('synthetic-v1');
-    create table public.deletion_registry(id uuid primary key, subject text not null);
-    alter table public.deletion_registry enable row level security;
-    insert into public.deletion_registry values ('${randomUUID()}', 'synthetic');
-  `));
-  psql("tg_secretary", "tg_secretary_migrator", ["-f", "postgres/tg-secretary-acl.sql"]);
-  const origin = process.argv.includes("--without-postgrest") ? null : await startRest();
-  const records = await withPool("neuroseller", "neuroseller_app", db => checkAdapters(db, origin, restJwt));
-  await withPool("neuroseller", "traffic_app", checkTraffic);
-  await withPool("neuroseller", "neuroseller_migrator", owner =>
-    withPool("neuroseller", "traffic_app", traffic => checkTrafficOperations(owner, traffic, dsn("neuroseller", "traffic_app"))));
-  await withPool("neuroseller", "neuroseller_migrator", owner =>
-    withPool("neuroseller", "traffic_app", traffic => checkRevenueEngagement(owner, traffic, dsn("neuroseller", "traffic_app"))));
-  await aclChecks();
-  if (process.env.REVENUE_VERIFY_NATIVE_ONLY === "1") {
-    console.log("SKIP encrypted migration and restore requested by REVENUE_VERIFY_NATIVE_ONLY");
-    await checkDialogueSnapshots();
-  } else {
-    await rehearse(records);
-  }
-  if (process.env.REVENUE_SECRETARY_WORKTREE) {
-    const database = "secretary_v1_synthetic";
-    await withPool("postgres", "revenue_admin", async admin => {
-      await admin.query("create database secretary_v1_synthetic owner tg_secretary_migrator");
-      await admin.query("revoke all on database secretary_v1_synthetic from public");
-      await admin.query("grant connect on database secretary_v1_synthetic to tg_secretary_app");
-    });
-    const { checkSecretaryLifecycle } = await import("./verify-revenue-secretary.mjs");
-    await withPool("neuroseller", "neuroseller_migrator", revenueOwner => checkSecretaryLifecycle({
-      revenueOwner, trafficDsn: dsn("neuroseller", "traffic_app"),
-      secretaryMigrationDsn: dsn(database, "tg_secretary_migrator"), secretaryAppDsn: dsn(database, "tg_secretary_app"),
-      tlsRoot: env.REVENUE_PG_SSLROOTCERT,
+  if (dotPilot) {
+    await withPool("neuroseller", "neuroseller_migrator", owner => checkDotPilot({
+      owner, trafficDsn: dsn("neuroseller", "traffic_app"), work, mock: pilot.mode === "--dot-pilot-mock",
+      waitMs: pilot.waitMs, signal: cancellation.signal,
     }));
+  } else {
+    await withPool("tg_secretary", "tg_secretary_migrator", db => db.query(`
+      create table public.alembic_version(version_num text primary key);
+      insert into public.alembic_version values ('synthetic-v1');
+      create table public.deletion_registry(id uuid primary key, subject text not null);
+      alter table public.deletion_registry enable row level security;
+      insert into public.deletion_registry values ('${randomUUID()}', 'synthetic');
+    `));
+    psql("tg_secretary", "tg_secretary_migrator", ["-f", "postgres/tg-secretary-acl.sql"]);
+    const origin = process.argv.includes("--without-postgrest") ? null : await startRest();
+    const records = await withPool("neuroseller", "neuroseller_app", db => checkAdapters(db, origin, restJwt));
+    await withPool("neuroseller", "traffic_app", checkTraffic);
+    await withPool("neuroseller", "neuroseller_migrator", owner =>
+      withPool("neuroseller", "traffic_app", traffic => checkTrafficOperations(owner, traffic, dsn("neuroseller", "traffic_app"))));
+    await withPool("neuroseller", "neuroseller_migrator", owner =>
+      withPool("neuroseller", "traffic_app", traffic => checkRevenueEngagement(owner, traffic, dsn("neuroseller", "traffic_app"))));
+    await aclChecks();
+    if (process.env.REVENUE_VERIFY_NATIVE_ONLY === "1") {
+      console.log("SKIP encrypted migration and restore requested by REVENUE_VERIFY_NATIVE_ONLY");
+      await checkDialogueSnapshots();
+    } else {
+      await rehearse(records);
+    }
+    if (process.env.REVENUE_SECRETARY_WORKTREE) {
+      const database = "secretary_v1_synthetic";
+      await withPool("postgres", "revenue_admin", async admin => {
+        await admin.query("create database secretary_v1_synthetic owner tg_secretary_migrator");
+        await admin.query("revoke all on database secretary_v1_synthetic from public");
+        await admin.query("grant connect on database secretary_v1_synthetic to tg_secretary_app");
+      });
+      const { checkSecretaryLifecycle } = await import("./verify-revenue-secretary.mjs");
+      await withPool("neuroseller", "neuroseller_migrator", revenueOwner => checkSecretaryLifecycle({
+        revenueOwner, trafficDsn: dsn("neuroseller", "traffic_app"),
+        secretaryMigrationDsn: dsn(database, "tg_secretary_migrator"), secretaryAppDsn: dsn(database, "tg_secretary_app"),
+        tlsRoot: env.REVENUE_PG_SSLROOTCERT,
+      }));
+    }
+    if (!origin) console.log("SKIP PostgREST parity without REVENUE_POSTGREST_EXE");
+    if (pilot.mode === "--integration-pilot") {
+      await withPool("neuroseller", "neuroseller_migrator", owner => checkSourcePilot({
+        owner, trafficDsn: dsn("neuroseller", "traffic_app"), threadsDirectory: process.env.REVENUE_THREADS_WORKTREE,
+      }));
+    }
   }
-  if (!origin) console.log("SKIP PostgREST parity without REVENUE_POSTGREST_EXE");
   success = true;
 } finally {
   if (postgrest && postgrest.exitCode === null) {
@@ -534,7 +565,11 @@ try {
     });
     if (pid) check(run(binary("pg_ctl"), ["-D", cluster, "-m", "fast", "-w", "-t", "90", "stop"]), "pg_ctl stop");
   }
-  if (success) {
+  if (dotPilot) {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
+  }
+  if (success || dotPilot) {
     assert.equal(dirname(resolve(work)), root);
     assert.ok(work.startsWith(join(root, "revenue-rehearsal-")));
     await rm(work, { recursive: true, force: true });
